@@ -1,5 +1,5 @@
 #!/bin/bash
-# Download raw inputs and build crispr/nodes/hic/edges parquet + walk cache (Hi-C is streamed over the network).
+# Download the raw inputs, then build crispr/nodes tables, the Hi-C contact cache (streamed from ENCODE), edges and walks.
 #SBATCH --job-name=e2g-prepare
 #SBATCH --partition=normal
 #SBATCH --cpus-per-task=16
@@ -9,5 +9,5 @@
 set -euo pipefail
 cd "$SLURM_SUBMIT_DIR"
 export PATH=/home/groups/hanleeji/Virtual_envs/e2g/bin:$PATH   # python, samtools
-python -u download_data.py
-python -u prepare_data.py cpu
+python -u -m helpers.download_data
+for stage in tables hic graph; do python -u -m helpers.preprocess $stage; done

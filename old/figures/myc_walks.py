@@ -61,7 +61,7 @@ def main():
     walks_of = lambda node: walks[:, np.searchsorted(anchors, node)].reshape(-1, walks.shape[-1])   # 80 x 65
     steps_of = lambda node: steps[:, np.searchsorted(anchors, node)].reshape(-1, steps.shape[-1])   # 80 x 64
 
-    plt.rcParams.update({"font.family": "sans-serif", "font.sans-serif": ["DejaVu Sans"], "svg.fonttype": "none"})
+    plt.rcParams.update({"font.family": "sans-serif", "font.sans-serif": ["DejaVu Sans"]})
     fig = plt.figure(figsize=(10, 9.6), facecolor=SURFACE)
     grid = fig.add_gridspec(5, 1, height_ratios=[0.8, 2.1, 1, 1, 1], hspace=0.75,
                             left=0.08, right=0.97, top=0.85, bottom=0.07)
@@ -156,9 +156,9 @@ def main():
     fig.legend(handles=legend, loc="upper left", bbox_to_anchor=(0.075, 0.922), ncol=5, frameon=False, fontsize=8.5,
                labelcolor=INK_2, handletextpad=0.4, columnspacing=1.3)
     args.out.parent.mkdir(parents=True, exist_ok=True)
-    for suffix in [".png", ".svg"]:
+    for suffix in [".png"]:
         fig.savefig(args.out.with_suffix(suffix), dpi=200, facecolor=SURFACE)
-    print(f"wrote {args.out}.png/.svg")
+    print(f"wrote {args.out}.png")
 
 
 if __name__ == "__main__":

@@ -1,13 +1,9 @@
 #!/bin/bash
-# Headline comparison with standardized head scalars, one array task per seed:
-#   1 distance, 2 ABC (both from evaluate.py), 3 full model (attention + rE2G-like features),
-#   4 full model without pair features, 5 rE2G-like features + HyenaDNA/ATAC endpoint embeddings (no walks),
-#   plus rE2G-like features alone (pairwise head) so row 5's HyenaDNA contribution can be read off.
+# Final comparison, one array task per seed: rows 5, 4, 3b, 3a, then evaluation with rows 1 (distance) and 2 (ABC).
 #SBATCH --job-name=e2g-final
-#SBATCH --partition=gpu,owners   # owners is preemptible: jobs requeue and resume completed folds
+#SBATCH --partition=gpu,owners   # owners is preemptible: jobs requeue and resume finished folds
 #SBATCH --requeue
 #SBATCH -G 1
-#SBATCH -C GPU_CC:8.0|GPU_CC:8.6|GPU_CC:8.9|GPU_CC:9.0
 #SBATCH --cpus-per-task=8
 #SBATCH --mem=64G
 #SBATCH --time=03:00:00
@@ -20,16 +16,16 @@ nvidia-smi --query-gpu=name,memory.total --format=csv
 seed=$SLURM_ARRAY_TASK_ID
 root=runs/final
 
-train() {   # train <name> <args...>; resumes a run that already has a manifest
+train() {   # train <name> <flags...>; resumes finished folds after a preemption
   local dir=$root/$1-s$seed; shift
-  local resume=""   # a string, not an array: bash 4.2 treats an empty "${a[@]}" as unbound under set -u
-  [[ -f $dir/manifest.json ]] && resume=--resume
-  python -u train.py "$@" --distance --batch 64 --seed "$seed" --threads "$SLURM_CPUS_PER_TASK" --run-dir "$dir" $resume
+  local resume=""
+  [[ -f $dir/config.json ]] && resume=--resume
+  python -u -m helpers.train "$@" --distance --seed "$seed" --threads "$SLURM_CPUS_PER_TASK" --run-dir "$dir" $resume
 }
 
-train full --model attention --re2g-features
-train full-no-pairfeat --model attention
-train re2g-hyenadna --model endpoints --re2g-features
-train re2g --model pairwise --re2g-features
-python evaluate.py $root/{full,full-no-pairfeat,re2g-hyenadna,re2g}-s$seed/predictions.parquet \
+train full --model attention --re2g-features              # 5  full model
+train full-no-pairfeat --model attention                  # 4  full model without pair features
+train re2g-hyenadna --model endpoints --re2g-features     # 3b rE2G-like + HyenaDNA, no walks
+train re2g --model pairwise --re2g-features               # 3a rE2G-like
+python -m helpers.evaluate $root/{full,full-no-pairfeat,re2g-hyenadna,re2g}-s$seed/predictions.parquet \
   --output-dir $root/evaluation-s$seed

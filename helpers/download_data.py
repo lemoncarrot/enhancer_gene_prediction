@@ -1,6 +1,6 @@
 """Download the raw inputs listed in data_sources.py.
 
-Run from the project root: python download_data.py
+Run from the project root: python -m helpers.download_data
 Requires curl and samtools on PATH.
 """
 
@@ -9,7 +9,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from data_sources import RAW_FILES, raw_dir, raw_path
+from .data_sources import RAW_FILES, raw_dir, raw_path
 
 
 def main():
