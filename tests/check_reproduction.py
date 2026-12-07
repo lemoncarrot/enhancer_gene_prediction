@@ -6,15 +6,16 @@ import argparse
 import os
 import shutil
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pandas as pd
 import torch
 
-from helpers import preprocess
+from helpers import graph, preprocess
 from helpers.data_sources import raw_dir
 from helpers.evaluate import evaluate, merge_predictions
-from helpers.model import GraphData, PairModel, chromosome_folds
+from helpers.model import PairModel, chromosome_folds, load_dataset
 
 DATA = Path("data/processed")
 RUNS = {"full": ("attention", True, True), "full-no-pairfeat": ("attention", True, False),
@@ -31,11 +32,13 @@ def old_pair_model():
 
 
 def check_models(seed=0):
-    """Final checkpoints, loaded into helpers.model, give the same logits as the old code on the same hardware, and
-    the logits saved after GPU training up to GPU/CPU rounding."""
+    """Final checkpoints (trained by the pre-PyG code), loaded into helpers.model, give the same logits as the old code
+    on the same hardware, and the logits saved after GPU training up to GPU/CPU rounding."""
     OldPairModel = old_pair_model()
     for re2g in (True, False):
-        data = GraphData.load(DATA, re2g=re2g)
+        data = load_dataset(DATA, re2g=re2g)
+        legacy = SimpleNamespace(X=data.x, CENTER=data.pos, ETYPE=data.edge_type, LOGOE=data.edge_log_oe,
+                                 walks=data.walks, pair_features=data.pair_features)   # old GraphData field names
         fold = data.pairs.chrom.map(chromosome_folds(data.benchmark)).to_numpy()
         for run, (kind, distance, uses_re2g) in RUNS.items():
             if uses_re2g != re2g:
@@ -48,13 +51,14 @@ def check_models(seed=0):
                 model.eval()
                 test = torch.as_tensor(np.flatnonzero(fold == k))
                 assert np.array_equal(data.pairs.row_id.to_numpy()[fold == k], saved["row_id"].numpy())
-                previous = OldPairModel(data, kind, 128, 2, distance, "none", True)
+                previous = OldPairModel(legacy, kind, 128, 2, distance, "none", True)
                 previous.load_state_dict(saved["state_dict"])
                 previous.eval()
-                inputs = lambda r: (data.walks[r], data.eidx[r], data.pe[test], data.pg[test], data.distance[test],
+                pe, pg = data.anchor[data.edge_label_index[:, test]]
+                inputs = lambda r: (data.walks[r], data.walk_edges[r], pe, pg, data.pair_distance[test],
                                     data.pair_features[test])
                 with torch.no_grad():
-                    pred = torch.stack([model(*inputs(r)) for r in range(4)]).mean(0)
+                    pred = torch.stack([model(data, test, r) for r in range(4)]).mean(0)
                     pred_old = torch.stack([previous(*inputs(r)) for r in range(4)]).mean(0)
                 worst = max(worst, float((pred - saved["logits"]).abs().max()))
                 worst_old = max(worst_old, float((pred - pred_old).abs().max()))
@@ -77,16 +81,30 @@ def check_preprocessing(out):
     """Rebuild tables, edges and walks from the raw files (reusing the cached Hi-C) and compare with data/processed."""
     out.mkdir(parents=True, exist_ok=True)
     preprocess.build_tables(raw_dir(), out)
-    for name in ["crispr.parquet", "nodes.parquet"]:
-        new, old = pd.read_parquet(out / name), pd.read_parquet(DATA / name)
-        pd.testing.assert_frame_equal(new, old[new.columns])
-        print(f"preprocess: {name} identical ({len(new):,} rows)", flush=True)
+    nodes = pd.read_parquet(out / "nodes.parquet")
+    pd.testing.assert_frame_equal(nodes, pd.read_parquet(DATA / "nodes.parquet")[nodes.columns])
+    print(f"preprocess: nodes.parquet identical ({len(nodes):,} rows)", flush=True)
+    # 21 tested elements overlap two nodes by exactly the same number of bases; the original (unstable) sort picked
+    # either node, so for those pairs only require one of the tied nodes.
+    new, old = pd.read_parquet(out / "crispr.parquet"), pd.read_parquet(DATA / "crispr.parquet")
+    pd.testing.assert_frame_equal(new.drop(columns="elem_node"), old[new.columns].drop(columns="elem_node"))
+    hits = preprocess.frame(preprocess.ranges(new[["chrom", "start", "end"]].reset_index(names="pair_id")).join(
+        preprocess.ranges(nodes[["chrom", "start", "end", "node_id"]]), report_overlap=True))
+    best = hits[hits.Overlap == hits.groupby("pair_id").Overlap.transform("max")].groupby("pair_id").node_id.agg(set)
+    tied = best[best.map(len) > 1]
+    differ = np.flatnonzero(new.elem_node.to_numpy() != old.elem_node.to_numpy())
+    assert set(differ) <= set(tied.index)
+    assert all(old.elem_node[i] in tied[i] and new.elem_node[i] in tied[i] for i in tied.index)
+    print(f"preprocess: crispr.parquet identical except {len(differ)} of {len(tied)} tied element mappings", flush=True)
     (out / "hic").symlink_to((DATA / "hic").resolve())
-    preprocess.build_graph(out)
-    pd.testing.assert_frame_equal(pd.read_parquet(out / "edges.parquet"), pd.read_parquet(DATA / "edges.parquet"))
+    edges = graph.build_edges(nodes, pd.read_parquet(out / "hic"))
+    pd.testing.assert_frame_equal(edges, pd.read_parquet(DATA / "edges.parquet"))
     print("preprocess: edges.parquet identical", flush=True)
-    with np.load(out / preprocess.WALK_FILE) as new, np.load(DATA / preprocess.WALK_FILE) as old:
-        assert np.array_equal(new["arr_0"], old["arr_0"]) and np.array_equal(new["arr_1"], old["arr_1"])
+    # Walks start from the cached benchmark's anchors: the tied element mappings above change the anchor set, and
+    # every walk after the first changed anchor would then draw from a shifted random stream.
+    W, E = graph.sample_walks(graph.to_pyg(nodes, edges), graph.walk_anchors(old))
+    with np.load(DATA / graph.WALK_FILE) as cache:
+        assert np.array_equal(W, cache["arr_0"]) and np.array_equal(E, cache["arr_1"])
     print("preprocess: walk cache identical", flush=True)
 
 

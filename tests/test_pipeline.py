@@ -9,10 +9,10 @@ import numpy as np
 import pandas as pd
 import torch
 
-from helpers import preprocess
+from helpers import graph, preprocess
 from helpers.baselines import baseline_scores
 from helpers.evaluate import evaluate, merge_predictions
-from helpers.model import RE2G_FEATURES, GraphData, chromosome_folds
+from helpers.model import RE2G_FEATURES, PairModel, chromosome_folds, load_dataset
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -34,7 +34,7 @@ def fixture(path):
                  ).to_parquet(path / "crispr.parquet")
     W = np.array([[[[i, i ^ 1, i]] for i in range(8)]], dtype=np.int32)    # one resample, one 2-step walk per anchor
     E = np.array([[[[i, i ^ 1]] for i in range(8)]], dtype=np.int32)
-    np.savez(path / preprocess.WALK_FILE, W, E)
+    np.savez(path / graph.WALK_FILE, W, E)
 
 
 class PipelineTests(unittest.TestCase):
@@ -74,16 +74,16 @@ class PipelineTests(unittest.TestCase):
 
     def test_head_scalars_standardized_on_training_fold(self):
         self.train("pairwise", "--model", "pairwise", "--distance", "--re2g-features")
-        data = GraphData.load(self.data, re2g=True)
+        data = load_dataset(self.data, re2g=True)
         fold = data.pairs.chrom.map(chromosome_folds(data.benchmark, 2)).to_numpy()
         state = torch.load(self.root / "pairwise" / "fold0.pt", weights_only=True)["state_dict"]
         train = torch.as_tensor(np.flatnonzero(fold != 0))
-        values = torch.cat([data.distance[train, None], data.pair_features[train]], -1)
+        values = torch.cat([data.pair_distance[train, None], data.pair_features[train]], -1)
         torch.testing.assert_close(state["scalar_mean"], values.mean(0))
         torch.testing.assert_close(state["scalar_std"], values.std(0).clamp_min(1e-6))
 
     def test_re2g_features(self):
-        data = GraphData.load(self.data, re2g=True)
+        data = load_dataset(self.data, re2g=True)
         features = data.pair_features.numpy()
         self.assertEqual(features.shape, (8, len(RE2G_FEATURES)))
         np.testing.assert_allclose(features[:4, 0], np.log1p([3., 3., 7., 7.]))       # chr3/chr4 have no contact
@@ -93,28 +93,57 @@ class PipelineTests(unittest.TestCase):
         np.testing.assert_allclose(features[:, 6], np.log1p(1))   # the promoter node is the only other node nearby
 
     def test_walk_cache_guard(self):
-        with np.load(self.data / preprocess.WALK_FILE) as cache:
+        with np.load(self.data / graph.WALK_FILE) as cache:
             W, E = cache["arr_0"], cache["arr_1"]
         E[0, 0, 0, 0] = 2
-        np.savez(self.data / preprocess.WALK_FILE, W, E)
+        np.savez(self.data / graph.WALK_FILE, W, E)
         with self.assertRaisesRegex(ValueError, "does not match"):
-            GraphData.load(self.data)
+            load_dataset(self.data)
 
     def test_walks_are_valid_and_independent_of_worker_count(self):
-        nodes = pd.DataFrame(dict(center=np.arange(10) * 1000))
-        edges = pd.DataFrame(dict(u=np.r_[np.arange(9), 0, 2], v=np.r_[np.arange(1, 10), 5, 9],
-                                  type=np.r_[np.zeros(9, int), 1, 1], oe=np.r_[np.full(9, np.nan), 4., 10.]))
-        graph = preprocess.Graph(edges, len(nodes))
+        data = self.ten_node_graph()
         anchors = np.array([0, 3, 7])
-        one, _ = preprocess.sample_walks(graph, anchors, workers=1)
-        two, edge_ids = preprocess.sample_walks(graph, anchors, workers=2)
+        one, _ = graph.sample_walks(data, anchors, workers=1)
+        two, edge_ids = graph.sample_walks(data, anchors, workers=2)
         np.testing.assert_array_equal(one, two)
-        self.assertEqual(one.shape, (preprocess.N_RESAMPLE, 3, preprocess.N_WALKS, preprocess.WALK["L"] + 1))
-        np.testing.assert_array_equal(graph.nbr[edge_ids], two[..., 1:])            # every step follows an edge
+        self.assertEqual(one.shape, (graph.N_RESAMPLE, 3, graph.N_WALKS, graph.WALK["L"] + 1))
+        source, target = data.edge_index.numpy()
+        np.testing.assert_array_equal(source[edge_ids], two[..., :-1])              # every step follows an edge
+        np.testing.assert_array_equal(target[edge_ids], two[..., 1:])
         np.testing.assert_array_equal(two[..., 0], np.broadcast_to(anchors[None, :, None], two[..., 0].shape))
 
+    @staticmethod
+    def ten_node_graph():
+        """A 10-node chain with two Hi-C edges (0-5 and 2-9)."""
+        nodes = pd.DataFrame(dict(chrom="chr1", center=np.arange(10) * 1000, is_promoter=False))
+        edges = pd.DataFrame(dict(u=np.r_[np.arange(9), 0, 2], v=np.r_[np.arange(1, 10), 5, 9],
+                                  type=np.r_[np.zeros(9, int), 1, 1], oe=np.r_[np.full(9, np.nan), 4., 10.]))
+        return graph.to_pyg(nodes, edges)
+
+    def test_pyg_graph(self):
+        data = self.ten_node_graph()
+        data.validate()
+        self.assertTrue(data.is_undirected())
+        self.assertEqual(data.num_edges, 22)
+        source, target = data.edge_index
+        self.assertTrue(torch.all(source[1:] * 10 + target[1:] > source[:-1] * 10 + target[:-1]))   # CSR order
+        hic = data.edge_type == graph.HIC
+        self.assertEqual(sorted(zip(source[hic].tolist(), target[hic].tolist())), [(0, 5), (2, 9), (5, 0), (9, 2)])
+        np.testing.assert_allclose(data.edge_log_oe[hic], np.log([4., 10., 4., 10.]))
+        self.assertTrue(torch.all(data.edge_log_oe[~hic] == 0))
+        weights = graph.WalkGraph(data).weight
+        np.testing.assert_array_equal(weights[~hic.numpy()], graph.WALK["beta"])
+
+    def test_old_checkpoint_keys_load(self):
+        data = load_dataset(self.data)
+        model = PairModel(data, "attention", d=4, n_layers=1)
+        state = model.state_dict()
+        for prefix in ("enc.rho.", "enc.rho_oe."):                 # checkpoints from before the PyG rework
+            state[prefix + "freq"] = state.pop(prefix + "pe.frequency")
+        PairModel(data, "attention", d=4, n_layers=1).load_state_dict(state)
+
     def test_node_features(self):
-        X = preprocess.node_features(preprocess.log_atac(np.array([0, 9]), 10), [np.zeros(128), np.ones(128)])
+        X = graph.node_features(preprocess.log_atac(np.array([0, 9]), 10), [np.zeros(128), np.ones(128)])
         self.assertEqual(X.shape, (2, 129))
         np.testing.assert_allclose(X[:, 0], np.log1p([0, 9e5]))
 

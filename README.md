@@ -3,7 +3,8 @@
 CS224W final project. We predict which genes a CRISPR-tested enhancer regulates in K562 cells by embedding each
 enhancer and promoter from random walks over a graph of candidate regulatory elements (chain edges along the genome,
 Hi-C edges for 3-D contact) with self-attention, and compare against distance, ABC and rE2G-style feature models on the
-ENCODE K562 CRISPR benchmark.
+ENCODE K562 CRISPR benchmark. The graph, dataset and models are built on PyTorch Geometric (PyG): the element graph is
+a `torch_geometric.data.Data` object and enhancer–gene pairs are scored as candidate links (`edge_label_index`).
 
 **Start with [`main.ipynb`](main.ipynb)**: it walks through the data, graph, walks and model with the key code, and builds
 the results table and every figure. [`EXPERIMENTS.md`](EXPERIMENTS.md) has the full numbers and robustness checks.
@@ -12,11 +13,12 @@ the results table and every figure. [`EXPERIMENTS.md`](EXPERIMENTS.md) has the f
 
 | Path | Contents |
 | --- | --- |
-| `main.ipynb` | narrative, key code, results and figures (rows 1, 2, 3a, 3b, 4, 5 and the MYC case study) |
+| `main.ipynb` | narrative, key code, results and figures (rows 1–6 and the MYC case study) |
 | `helpers/data_sources.py`, `download_data.py` | source URLs and raw downloads |
-| `helpers/preprocess.py` | candidate elements, ATAC, sequences, CRISPR mapping, Hi-C contacts, edges, node2vec walks, HyenaDNA embeddings |
-| `helpers/baselines.py` | distance and ABC |
-| `helpers/model.py` | data loading, rE2G-like features, walk encoder (self-attention), endpoint encoder, prediction head |
+| `helpers/preprocess.py` | candidate elements, ATAC, sequences, CRISPR mapping, Hi-C contacts, HyenaDNA embeddings |
+| `helpers/graph.py` | chain + Hi-C edges, the PyG `Data` graph (`to_undirected`, edge attributes), weighted node2vec walks on its CSR |
+| `helpers/baselines.py` | distance and ABC (denominator as one PyG `MessagePassing` step over the Hi-C bin graph) |
+| `helpers/model.py` | PyG dataset (graph + walks + `edge_label_index` pairs), rE2G-like features, walk encoder (self-attention, PyG `PositionalEncoding` and `MeanAggregation`), endpoint encoder, link scorer |
 | `helpers/train.py`, `evaluate.py` | chromosome-held-out training and evaluation |
 | `helpers/figures.py` | precision–recall, distance bins, MYC case study |
 | `results/` | final metrics per seed and per-pair predictions (`final_predictions.csv.gz`) used by the figures |
@@ -31,10 +33,10 @@ the results table and every figure. [`EXPERIMENTS.md`](EXPERIMENTS.md) has the f
 | --- | --- | --- |
 | 1 | Distance | baseline in `helpers/baselines.py` |
 | 2 | ABC | baseline in `helpers/baselines.py` |
-| 3a | rE2G-like | `python -m helpers.train --model pairwise --distance --re2g-features` |
-| 3b | rE2G-like + HyenaDNA (no walks) | `python -m helpers.train --model endpoints --distance --re2g-features` |
-| 4 | Full model, no pair features | `python -m helpers.train --model attention --distance` |
-| 5 | Full model | `python -m helpers.train --model attention --distance --re2g-features` |
+| 3 | rE2G-like | `python -m helpers.train --model pairwise --distance --re2g-features` |
+| 4 | rE2G-like + HyenaDNA (no walks) | `python -m helpers.train --model endpoints --distance --re2g-features` |
+| 5 | Full model, no pair features | `python -m helpers.train --model attention --distance` |
+| 6 | Full model | `python -m helpers.train --model attention --distance --re2g-features` |
 
 Each training command also takes `--seed` and `--run-dir`; `sherlock/final.sbatch` runs all four for seeds 0–2 and
 evaluates them with `python -m helpers.evaluate`.
@@ -48,8 +50,8 @@ python -m helpers.preprocess tables          # nodes, ATAC, sequences, CRISPR pa
 python -m helpers.preprocess hic             # Hi-C contacts streamed from ENCODE
 python -m helpers.preprocess graph           # edges + walk cache
 python -m helpers.preprocess embed           # HyenaDNA embeddings, GPU          (sherlock/embed.sbatch)
-sbatch sherlock/final.sbatch                 # rows 3a-5, seeds 0-2, + evaluation
-jupyter nbconvert --execute --to notebook --inplace main.ipynb
+sbatch sherlock/final.sbatch                 # rows 3-6, seeds 0-2, + evaluation
+jupyter execute --inplace main.ipynb         # notebook (nbclient)
 python -m unittest discover -s tests -t .    # unit tests (CPU, ~30 s)
 ```
 

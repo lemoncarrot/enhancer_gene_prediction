@@ -31,3 +31,4 @@ dependencies:
   - pip:
       - pyranges>=0.1,<0.2      # interval joins on DataFrames
       - transformers>=4.40,<5   # HyenaDNA remote code targets transformers 4.x
+      - torch_geometric>=2.6    # graph, dataset, message passing (no compiled extensions needed)

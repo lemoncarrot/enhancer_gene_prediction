@@ -13,9 +13,9 @@ from sklearn.metrics import average_precision_score, precision_recall_curve
 from .baselines import baseline_scores
 
 # Prediction column -> row name in the write-up.
-ROWS = {"distance": "1 Distance", "abc": "2 ABC", "pairwise_distance_re2g": "3a rE2G-like",
-        "endpoints_distance_re2g": "3b rE2G-like + HyenaDNA", "attention_distance": "4 Full model, no pair features",
-        "attention_distance_re2g": "5 Full model"}
+ROWS = {"distance": "1 Distance", "abc": "2 ABC", "pairwise_distance_re2g": "3 rE2G-like",
+        "endpoints_distance_re2g": "4 rE2G-like + HyenaDNA", "attention_distance": "5 Full model, no pair features",
+        "attention_distance_re2g": "6 Full model"}
 
 
 def merge_predictions(paths, data_dir="data/processed"):

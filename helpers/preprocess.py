@@ -2,14 +2,13 @@
 
     python -m helpers.preprocess tables   # crispr.parquet, nodes.parquet (regions, ATAC, sequence)      CPU
     python -m helpers.preprocess hic      # hic/<chrom>.parquet, streamed from the remote ENCODE .hic     CPU + network
-    python -m helpers.preprocess graph    # edges.parquet and the random-walk cache                       CPU
+    python -m helpers.preprocess graph    # edges.parquet and the random-walk cache (helpers/graph.py)     CPU
     python -m helpers.preprocess embed    # HyenaDNA sequence embeddings -> nodes.parquet seq_emb         GPU
 
 Every stage skips outputs that already exist.
 """
 import argparse
 import multiprocessing as mp
-import os
 import sys
 from concurrent.futures import ProcessPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
@@ -19,17 +18,11 @@ import numpy as np
 import pandas as pd
 
 from .data_sources import HIC_URL, data_directory, processed_dir, raw_dir, raw_path
+from .graph import BIN_SIZE, build_graph
 
 CHROMS = [f"chr{i}" for i in range(1, 23)] + ["chrX"]
-BIN_SIZE = 5_000          # Hi-C resolution (bp)
 MAX_DIST = 5_000_000      # keep Hi-C contacts within 5 Mb
 WINDOW = 250              # candidate elements: ATAC summit +-250 bp, TSS +-250 bp
-
-TAU, MIN_OBS, OE_CAP = 3.0, 5.0, 100.0           # Hi-C edge: O/E >= 3 and >= 5 observed contacts; O/E capped at 100
-WALK = dict(L=64, p=4.0, q=1.0, beta=5.0)        # 64 steps, node2vec return p / in-out q, chain-edge weight beta
-N_WALKS, N_RESAMPLE = 8, 10                      # 8 walks per anchor, 10 independent resamples
-N_CHUNKS = 64                                    # fixed work split, so walks do not depend on the CPU count
-WALK_FILE = "walks_L64_p4.0_q1.0_b5.0_N8_R10.npz"
 
 HYENA = "LongSafari/hyenadna-tiny-1k-seqlen-hf"
 HYENA_REVISION = "e8c1effa8673814e257e627d2e1eda9ea5a373f6"
@@ -106,7 +99,8 @@ def count_atac(nodes, bam_paths):
 
 
 def map_to_nodes(regions, nodes, largest_overlap=False):
-    """One node id per region (the node with the largest overlap if requested), or -1 if no node overlaps."""
+    """One node id per region (the node with the largest overlap if requested), or -1 if no node overlaps.
+    Equal overlaps (21 benchmark elements) are broken by an unstable sort, as in the original pipeline."""
     hits = frame(ranges(regions.reset_index(names="pair_id")).join(
         ranges(nodes[["chrom", "start", "end", "node_id"]]), report_overlap=largest_overlap))
     if largest_overlap:
@@ -189,87 +183,7 @@ def build_hic(out, workers=4):
     raise RuntimeError("Hi-C contacts still missing after 5 attempts")
 
 
-# ---------------------------------------------------------------- graph: chain + Hi-C edges, node2vec walks
-
-def build_edges(nodes, hic):
-    """Chain edges between neighbouring nodes; Hi-C edges between non-adjacent nodes whose bins have O/E >= 3 and
-    >= 5 observed contacts."""
-    node_bins = nodes[["chrom", "node_id"]].assign(bin=nodes.center // BIN_SIZE * BIN_SIZE)
-    same_chrom = nodes.chrom.to_numpy()[1:] == nodes.chrom.to_numpy()[:-1]
-    chain = pd.DataFrame({"u": nodes.node_id.to_numpy()[:-1][same_chrom], "v": nodes.node_id.to_numpy()[1:][same_chrom],
-                          "type": 0, "oe": np.nan})
-    strong = hic[(hic.bin2 > hic.bin1) & (hic.oe >= TAU) & (hic.observed >= MIN_OBS)]
-    pairs = (strong.merge(node_bins.rename(columns={"bin": "bin1", "node_id": "u"}))
-                   .merge(node_bins.rename(columns={"bin": "bin2", "node_id": "v"})))
-    pairs = pairs[pairs.v - pairs.u > 1]
-    edges = pd.concat([chain, pd.DataFrame({"u": pairs.u, "v": pairs.v, "type": 1, "oe": pairs.oe.clip(upper=OE_CAP)})],
-                      ignore_index=True)
-    centers = nodes.center.to_numpy()
-    edges["dist"] = centers[edges.v] - centers[edges.u]
-    return edges
-
-
-class Graph:
-    """Undirected graph as sorted CSR adjacency arrays (both directions of every edge)."""
-    def __init__(self, edges, n_nodes):
-        source, target = np.r_[edges.u, edges.v], np.r_[edges.v, edges.u]
-        order = np.lexsort((target, source))
-        self.indptr = np.r_[0, np.cumsum(np.bincount(source, minlength=n_nodes))]
-        self.nbr = target[order]
-        self.type = np.r_[edges.type, edges.type][order]
-        self.oe = np.r_[edges.oe, edges.oe][order]
-
-
-def random_walk(graph, start, L=64, p=4.0, q=1.0, beta=5.0, rng=None):
-    """node2vec walk: step weight = beta for chain edges, O/E for Hi-C edges, times 1/p to go back, 1 to a neighbour
-    of the previous node, 1/q otherwise. Returns the visited nodes and the CSR index of each edge taken."""
-    walk, edge_indices = [start], []
-    for step in range(L):
-        lo, hi = graph.indptr[walk[-1]], graph.indptr[walk[-1] + 1]
-        neighbors = graph.nbr[lo:hi]
-        weights = np.where(graph.type[lo:hi] == 0, beta, graph.oe[lo:hi])
-        if step > 0:
-            previous = walk[-2]
-            previous_neighbors = graph.nbr[graph.indptr[previous]:graph.indptr[previous + 1]]
-            weights = weights * np.where(neighbors == previous, 1 / p,
-                                         np.where(np.isin(neighbors, previous_neighbors), 1.0, 1 / q))
-        choice = lo + np.searchsorted(np.cumsum(weights), rng.random() * weights.sum(), side="right")
-        walk.append(graph.nbr[choice])
-        edge_indices.append(choice)
-    return np.array(walk), np.array(edge_indices)
-
-
-def _walk_chunk(task):
-    graph, anchors, seed = task
-    rng = np.random.default_rng(seed)
-    return [[random_walk(graph, a, rng=rng, **WALK) for _ in range(N_WALKS)] for a in anchors]
-
-
-def sample_walks(graph, anchors, seed=0, workers=None):
-    """N_WALKS walks per anchor, resampled N_RESAMPLE times: arrays of shape (resample, anchor, walk, step)."""
-    chunks = np.array_split(np.tile(anchors, N_RESAMPLE), N_CHUNKS)
-    seeds = np.random.SeedSequence(seed).spawn(N_CHUNKS)
-    workers = workers or len(os.sched_getaffinity(0))
-    with ProcessPoolExecutor(workers, mp_context=mp.get_context("fork")) as pool:
-        results = [w for chunk in pool.map(_walk_chunk, [(graph, c, s) for c, s in zip(chunks, seeds)]) for w in chunk]
-    shape = (N_RESAMPLE, len(anchors), N_WALKS, -1)
-    node_walks = np.stack([[w for w, _ in walks] for walks in results]).astype(np.int32).reshape(shape)
-    edge_walks = np.stack([[e for _, e in walks] for walks in results]).astype(np.int32).reshape(shape)
-    return node_walks, edge_walks
-
-
-def build_graph(out):
-    nodes, crispr = pd.read_parquet(out / "nodes.parquet"), pd.read_parquet(out / "crispr.parquet")
-    if not (out / "edges.parquet").exists():
-        build_edges(nodes, pd.read_parquet(out / "hic")).to_parquet(out / "edges.parquet")
-    if not (out / WALK_FILE).exists():
-        edges = pd.read_parquet(out / "edges.parquet")
-        pairs = crispr[(crispr.elem_node >= 0) & (crispr.gene_node >= 0)]
-        anchors = np.unique(np.r_[pairs.elem_node, pairs.gene_node])  # every enhancer or promoter of a covered pair
-        np.savez(out / WALK_FILE, *sample_walks(Graph(edges, len(nodes)), anchors))
-
-
-# ---------------------------------------------------------------- node features: HyenaDNA + ATAC
+# ---------------------------------------------------------------- HyenaDNA sequence embeddings
 
 def load_hyena(device="cpu"):
     from transformers import AutoModel
@@ -284,11 +198,6 @@ def embed_sequence(hyena, sequence):
     tokens = torch.tensor([[BASE_TOKEN.get(base, 6) for base in sequence]])     # [1, length]
     per_base = hyena(tokens.to(hyena.device)).last_hidden_state[0]              # [length, 128]
     return per_base.mean(dim=0)                                                 # [128]
-
-
-def node_features(log_atac_values, sequence_embeddings):
-    """The 129 features of each node: [log ATAC, 128-dim HyenaDNA embedding]."""
-    return np.column_stack([log_atac_values, np.stack(sequence_embeddings)])
 
 
 def build_embeddings(out):

@@ -1,22 +1,25 @@
-"""Data loading and the models of the final comparison.
+"""Data loading (one PyG `Data` object) and the models of the final comparison.
 
-Rows 3a-5 all use the same prediction head (PairModel) and differ only in how each end of a pair is embedded:
-    3a  pairwise   no embedding, only the head scalars (distance + rE2G-like features)
-    3b  endpoints  each end's own node features (HyenaDNA + ATAC), no walks
-    4   attention  random-walk attention embedding, distance only
-    5   attention  random-walk attention embedding + distance + rE2G-like features   (full model)
+The task is link prediction on the regulatory-element graph: each CRISPR-tested enhancer-gene pair is a candidate
+link (data.edge_label_index = [element node, promoter node], data.edge_label = regulated or not). Rows 3-6 all use the
+same link scorer (PairModel) and differ only in how each end of a pair is embedded:
+    3  pairwise   no embedding, only the head scalars (distance + rE2G-like features)
+    4  endpoints  each end's own node features (HyenaDNA + ATAC), no walks
+    5  attention  random-walk attention embedding, distance only
+    6  attention  random-walk attention embedding + distance + rE2G-like features   (full model)
 """
 import math
-from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 import torch
 from torch import nn
+from torch_geometric.nn.aggr import MeanAggregation
+from torch_geometric.nn.encoding import PositionalEncoding
 
 from .baselines import abc_score, raw_contact
-from .preprocess import WALK_FILE
+from .graph import HIC, WALK_FILE, load_graph, walk_anchors
 
 RE2G_FEATURES = ["log_contact", "atac_elem", "atac_gene", "log_abc", "log_elements_between", "log_tss_between",
                  "log_nearby_elements", "log_nearby_atac"]
@@ -68,66 +71,68 @@ def re2g_features(directory, benchmark, pairs, nodes, nearby=10_000):
                             np.log1p(np.maximum(counts, 0))])
 
 
-# ---------------------------------------------------------------- cached graph data
+# ---------------------------------------------------------------- the dataset as one PyG Data object
 
-@dataclass
-class GraphData:
-    benchmark: pd.DataFrame    # every CRISPR pair, with row_id
-    pairs: pd.DataFrame        # covered pairs: element and gene TSS both map to graph nodes
-    X: torch.Tensor            # node features [nodes, 129] = [log ATAC, HyenaDNA embedding]
-    CENTER: torch.Tensor       # node centers (bp)
-    ETYPE: torch.Tensor        # type of each directed edge in sorted CSR order (0 chain, 1 Hi-C)
-    LOGOE: torch.Tensor        # log O/E of each directed edge (0 for chain edges)
-    walks: torch.Tensor        # [resample, anchor, walk, 65] node ids
-    eidx: torch.Tensor         # [resample, anchor, walk, 64] CSR edge ids
-    pe: torch.Tensor           # anchor index of each pair's enhancer
-    pg: torch.Tensor           # anchor index of each pair's promoter
-    distance: torch.Tensor     # log(1 + |distance to TSS| / 1 kb)
-    labels: torch.Tensor
-    pair_features: torch.Tensor   # [pairs, 8] rE2G-like features, or [pairs, 0]
+def load_dataset(directory="data/processed", re2g=False, device="cpu", walks=WALK_FILE):
+    """The graph (helpers.graph.load_graph) plus the walk cache and the benchmark pairs as link-prediction targets.
 
-    @classmethod
-    def load(cls, directory="data/processed", re2g=False, device="cpu", walks=WALK_FILE):
-        directory = Path(directory)
-        nodes = pd.read_parquet(directory / "nodes.parquet")
-        edges = pd.read_parquet(directory / "edges.parquet")
-        benchmark = pd.read_parquet(directory / "crispr.parquet").reset_index(drop=True)
-        benchmark.insert(0, "row_id", np.arange(len(benchmark)))
-        pairs = benchmark[(benchmark.elem_node >= 0) & (benchmark.gene_node >= 0)].reset_index(drop=True)
-        anchors = np.unique(np.r_[pairs.elem_node, pairs.gene_node])
-        src, dst = np.r_[edges.u, edges.v], np.r_[edges.v, edges.u]
-        order = np.lexsort((dst, src))                           # same CSR ordering the walk sampler used
-        with np.load(directory / walks) as cache:
-            W, E = cache["arr_0"], cache["arr_1"]
-        if W.shape[1] != len(anchors) or not np.all(W[0, :, :, 0] == anchors[:, None]):
-            raise ValueError("Walk cache does not match the benchmark anchors")
-        if not np.array_equal(src[order][E[0]], W[0, ..., :-1]):
-            raise ValueError("Walk cache does not match this graph's edges")
-        X = np.column_stack([nodes.log_atac, np.stack(nodes.seq_emb.values)])
-        distance = np.log1p(pairs.distanceToTSS.abs().to_numpy() / 1000)
-        extra = re2g_features(directory, benchmark, pairs, nodes) if re2g else np.zeros((len(pairs), 0))
-        t = lambda a, dtype=None: torch.as_tensor(a, dtype=dtype, device=device)
-        return cls(benchmark, pairs, t(X, torch.float32), t(nodes.center.values),
-                   t(np.r_[edges.type, edges.type][order], torch.long),
-                   t(np.nan_to_num(np.log(np.r_[edges.oe, edges.oe][order])), torch.float32),
-                   t(W, torch.long), t(E, torch.long),
-                   t(np.searchsorted(anchors, pairs.elem_node), torch.long),
-                   t(np.searchsorted(anchors, pairs.gene_node), torch.long),
-                   t(distance, torch.float32), t(pairs.label.values, torch.float32), t(extra, torch.float32))
+    Added attributes:
+        walks [resample, anchor, walk, 65]       node ids of each anchor's walks
+        walk_edges [resample, anchor, walk, 64]  edge index (into data.edge_index) of every step
+        anchor [num_nodes]                       row of each node in walks, -1 if it is not an anchor
+        edge_label_index [2, pairs]              element node and promoter node of each covered benchmark pair
+        edge_label [pairs]                       1 if CRISPR found the element regulates the gene
+        pair_distance [pairs]                    log(1 + |distance to TSS| / 1 kb)
+        pair_features [pairs, 8 or 0]            rE2G-like features (if re2g)
+        benchmark, pairs                         DataFrames: every CRISPR pair (with row_id) and the covered ones
+    """
+    directory = Path(directory)
+    data = load_graph(directory)
+    benchmark = pd.read_parquet(directory / "crispr.parquet").reset_index(drop=True)
+    benchmark.insert(0, "row_id", np.arange(len(benchmark)))
+    pairs = benchmark[(benchmark.elem_node >= 0) & (benchmark.gene_node >= 0)].reset_index(drop=True)
+    anchors = walk_anchors(benchmark)
+    with np.load(directory / walks) as cache:
+        W, E = cache["arr_0"], cache["arr_1"]
+    if W.shape[1] != len(anchors) or not np.all(W[0, :, :, 0] == anchors[:, None]):
+        raise ValueError("Walk cache does not match the benchmark anchors")
+    if not np.array_equal(data.edge_index[0].numpy()[E[0]], W[0, ..., :-1]):
+        raise ValueError("Walk cache does not match this graph's edges")
+    data.walks, data.walk_edges = torch.as_tensor(W, dtype=torch.long), torch.as_tensor(E, dtype=torch.long)
+    data.anchor = torch.full((data.num_nodes,), -1, dtype=torch.long)
+    data.anchor[anchors] = torch.arange(len(anchors))
+    data.edge_label_index = torch.as_tensor(np.stack([pairs.elem_node.to_numpy(), pairs.gene_node.to_numpy()]))
+    data.edge_label = torch.as_tensor(pairs.label.to_numpy(), dtype=torch.float32)
+    data.pair_distance = torch.as_tensor(np.log1p(pairs.distanceToTSS.abs().to_numpy() / 1000), dtype=torch.float32)
+    if re2g:
+        nodes = pd.read_parquet(directory / "nodes.parquet", columns=["chrom", "center", "is_promoter", "log_atac"])
+        extra = re2g_features(directory, benchmark, pairs, nodes)
+    else:
+        extra = np.zeros((len(pairs), 0))
+    data.pair_features = torch.as_tensor(extra, dtype=torch.float32)
+    data = data.to(device)
+    data.benchmark, data.pairs = benchmark, pairs
+    return data
 
 
-# ---------------------------------------------------------------- encoders
+# ---------------------------------------------------------------- encoders: node -> embedding
 
 class Fourier(nn.Module):
-    """Sinusoidal features of a scalar (16 frequencies, periods 1-100) followed by a linear layer to d dims."""
+    """Sinusoidal features of a scalar (PyG PositionalEncoding with 16 frequencies, periods 1-100) followed by a
+    linear layer to d dims."""
     def __init__(self, d, n_freq=16, max_period=100.0):
         super().__init__()
-        self.register_buffer("freq", 2 * math.pi / max_period ** torch.linspace(0, 1, n_freq))
+        self.pe = PositionalEncoding(2 * n_freq)
+        self.pe.frequency.copy_(2 * math.pi / max_period ** torch.linspace(0, 1, n_freq))
         self.lin = nn.Linear(2 * n_freq, d)
 
     def forward(self, x):
-        angle = x.unsqueeze(-1) * self.freq
-        return self.lin(torch.cat([angle.sin(), angle.cos()], -1))
+        return self.lin(self.pe(x.reshape(-1)).view(*x.shape, -1))
+
+    def _load_from_state_dict(self, state_dict, prefix, *args, **kwargs):
+        if prefix + "freq" in state_dict:          # checkpoints written before the PyG rework
+            state_dict[prefix + "pe.frequency"] = state_dict.pop(prefix + "freq")
+        super()._load_from_state_dict(state_dict, prefix, *args, **kwargs)
 
 
 class AttentionBlock(nn.Module):
@@ -149,53 +154,55 @@ def signed_log_jump(delta):
 class WalkEncoder(nn.Module):
     """Embed an anchor node from its random walks.
 
-    Each walk of 65 nodes becomes 65 tokens: the node's projected features + an embedding of the edge that led to it
-    (edge type, signed log jump, log O/E on Hi-C steps) + a learned step position. Two self-attention blocks run over
-    each walk separately; the output at the walk's first token (the anchor) is averaged over the anchor's walks."""
-    def __init__(self, data, d=128, n_layers=2):
+    Each walk of 65 nodes becomes 65 tokens: the node's projected features (data.x) + an embedding of the edge that led
+    to it (data.edge_type, signed log genomic jump from data.pos, data.edge_log_oe on Hi-C steps) + a learned step
+    position. Two self-attention blocks run over each walk separately; the output at the walk's first token (the
+    anchor) is aggregated over the anchor's walks with a PyG aggregation (mean)."""
+    def __init__(self, in_channels, walk_length, d=128, n_layers=2):
         super().__init__()
-        self.data = data
-        self.node = nn.Sequential(nn.LayerNorm(data.X.shape[1]), nn.Linear(data.X.shape[1], d))
+        self.node = nn.Sequential(nn.LayerNorm(in_channels), nn.Linear(in_channels, d))
         self.etype = nn.Embedding(3, d)        # 0 chain, 1 Hi-C, 2 the walk's start (no incoming edge)
         self.rho = Fourier(d)                  # signed log genomic jump
         self.rho_oe = Fourier(d)               # log O/E, Hi-C steps only
-        self.pos = nn.Embedding(data.walks.shape[-1], d)
+        self.pos = nn.Embedding(walk_length, d)
         self.layers = nn.ModuleList(AttentionBlock(d) for _ in range(n_layers))
         self.out = nn.LayerNorm(d)
+        self.aggr = MeanAggregation()
 
-    def forward(self, W, E):                   # W [anchors, walks, 65] node ids, E [anchors, walks, 64] edge ids
-        X, center, etype, logoe = self.data.X, self.data.CENTER, self.data.ETYPE, self.data.LOGOE
+    def forward(self, data, W, E):             # W [anchors, walks, 65] node ids, E [anchors, walks, 64] edge ids
         n_anchors, n_walks, length = W.shape
         start = lambda x, value: torch.cat([torch.full_like(x[..., :1], value), x], -1)   # token 0 = the anchor
-        typ = start(etype[E], 2)
-        jump = start(signed_log_jump(center[W[..., 1:]] - center[W[..., :-1]]), 0)
-        oe = start(logoe[E], 0)
-        edge = self.etype(typ) + self.rho(jump) + self.rho_oe(oe) * (typ == 1).unsqueeze(-1)
-        tokens = self.node(X[W]) + edge + self.pos.weight[:length]          # [anchors, walks, 65, d]
+        typ = start(data.edge_type[E], 2)
+        jump = start(signed_log_jump(data.pos[W[..., 1:]] - data.pos[W[..., :-1]]), 0)
+        oe = start(data.edge_log_oe[E], 0)
+        edge = self.etype(typ) + self.rho(jump) + self.rho_oe(oe) * (typ == HIC).unsqueeze(-1)
+        tokens = self.node(data.x[W]) + edge + self.pos.weight[:length]     # [anchors, walks, 65, d]
         h = tokens.view(n_anchors * n_walks, length, -1)                     # every walk is its own sequence
         for layer in self.layers:
             h = layer(h)
-        return self.out(h[:, 0]).view(n_anchors, n_walks, -1).mean(1)        # anchor token, averaged over walks
+        walk_of = torch.arange(n_anchors, device=h.device).repeat_interleave(n_walks)
+        return self.aggr(self.out(h[:, 0]), walk_of, dim_size=n_anchors)     # anchor token, averaged over walks
 
 
 class EndpointEncoder(nn.Module):
     """No-walk control: the same input projection and output norm applied to the anchor node's own features."""
-    def __init__(self, data, d=128):
+    def __init__(self, in_channels, d=128):
         super().__init__()
-        self.data = data
-        self.node = nn.Sequential(nn.LayerNorm(data.X.shape[1]), nn.Linear(data.X.shape[1], d))
+        self.node = nn.Sequential(nn.LayerNorm(in_channels), nn.Linear(in_channels, d))
         self.out = nn.LayerNorm(d)
 
-    def forward(self, W, E):
-        return self.out(self.node(self.data.X[W[:, 0, 0]]))
+    def forward(self, data, W, E):
+        return self.out(self.node(data.x[W[:, 0, 0]]))
 
+
+# ---------------------------------------------------------------- link scorer
 
 class PairModel(nn.Module):
-    """Score an enhancer-gene pair from [z_e, z_g, z_e * z_g, standardized scalars] with a small MLP.
+    """Score enhancer-gene links from [z_e, z_g, z_e * z_g, standardized scalars] with a small MLP.
 
     kind: "attention" (walk encoder), "endpoints" (node's own features) or "pairwise" (no embeddings, scalars only).
     Scalars are log distance (if `distance`) followed by the pair features; they are standardized with the training
-    fold's mean and standard deviation (set_scalar_stats)."""
+    fold's mean and standard deviation (set_scalar_stats). `data` (load_dataset) only sets the input sizes."""
     def __init__(self, data, kind, d=128, n_layers=2, distance=True):
         super().__init__()
         self.use_distance = distance
@@ -203,32 +210,36 @@ class PairModel(nn.Module):
         if kind == "pairwise":
             self.enc, width = None, 0
         else:
-            self.enc = EndpointEncoder(data, d) if kind == "endpoints" else WalkEncoder(data, d, n_layers)
+            in_channels = data.x.shape[1]
+            self.enc = (EndpointEncoder(in_channels, d) if kind == "endpoints"
+                        else WalkEncoder(in_channels, data.walks.shape[-1], d, n_layers))
             width = 3 * d
         self.mlp = nn.Sequential(nn.Linear(width + scalars, d), nn.GELU(), nn.Dropout(0.1), nn.Linear(d, 1))
         self.register_buffer("scalar_mean", torch.zeros(scalars))
         self.register_buffer("scalar_std", torch.ones(scalars))
 
-    def scalars(self, distance, pair_features):
-        parts = ([distance.unsqueeze(-1)] if self.use_distance else []) + \
-                ([pair_features] if pair_features.shape[1] else [])
+    def scalars(self, data, index):
+        parts = ([data.pair_distance[index].unsqueeze(-1)] if self.use_distance else []) + \
+                ([data.pair_features[index]] if data.pair_features.shape[1] else [])
         return torch.cat(parts, -1) if parts else None
 
     @torch.no_grad()
-    def set_scalar_stats(self, distance, pair_features):
-        values = self.scalars(distance, pair_features)
+    def set_scalar_stats(self, data, index):
+        values = self.scalars(data, index)
         if values is not None:
             self.scalar_mean.copy_(values.mean(0))
             self.scalar_std.copy_(values.std(0).clamp_min(1e-6))
 
-    def forward(self, W, E, pe, pg, distance, pair_features):
+    def forward(self, data, index, resample=0):
+        """Logits for the links data.edge_label_index[:, index], embedding each end from walk resample `resample`."""
         features = []
         if self.enc is not None:
-            anchors, inv = torch.unique(torch.cat([pe, pg]), return_inverse=True)   # encode each anchor once
-            z = self.enc(W[anchors], E[anchors])
-            ze, zg = z[inv[:len(pe)]], z[inv[len(pe):]]
+            ends = data.edge_label_index[:, index]
+            anchors, inv = torch.unique(data.anchor[ends.reshape(-1)], return_inverse=True)  # encode each anchor once
+            z = self.enc(data, data.walks[resample, anchors], data.walk_edges[resample, anchors])
+            ze, zg = z[inv[:ends.shape[1]]], z[inv[ends.shape[1]:]]
             features += [ze, zg, ze * zg]
-        scalars = self.scalars(distance, pair_features)
+        scalars = self.scalars(data, index)
         if scalars is not None:
             features.append((scalars - self.scalar_mean) / self.scalar_std)
         return self.mlp(torch.cat(features, -1)).squeeze(-1)

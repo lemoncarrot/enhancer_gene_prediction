@@ -38,21 +38,21 @@ These are the final experiments: one comparison of six scores on the K562 CRISPR
 | --- | --- | --- | --- |
 | 1 | **Distance** | — | Baseline: rank by genomic distance only |
 | 2 | **ABC** | ATAC activity × raw Hi-C contact, normalized over all elements around the gene (fixed formula) | Does a fixed formula for "context" beat distance? (2 vs 1) |
-| 3a | **rE2G-like** | Learned head over distance + the 8 rE2G-like scalars, including the ABC score itself | Does a learned combination of hand-crafted context features beat the fixed formula? (3a vs 2) |
-| 3b | **rE2G-like + HyenaDNA** | Each end's own node features (HyenaDNA embedding + ATAC) through the same input projection as the walk models, plus their product | What does the foundation-model representation of the two endpoints add? (3b vs 3a). Also the **matched no-walk control** for row 5 |
-| 4 | **Full model without pair features** | Walk embeddings + distance only; no rE2G-like scalars in the head | What do the hand-crafted pair features add to the full model? (5 vs 4). Also: do walks alone beat ABC? (4 vs 2) |
-| 5 | **Full model** | Attention over each anchor's walks, with the readout taken at the anchor token, plus distance and the rE2G-like scalars | Does learned neighbourhood context from random walks add anything? (5 vs 3b: identical except for the walks) |
+| 3 | **rE2G-like** | Learned head over distance + the 8 rE2G-like scalars, including the ABC score itself | Does a learned combination of hand-crafted context features beat the fixed formula? (3 vs 2) |
+| 4 | **rE2G-like + HyenaDNA** | Each end's own node features (HyenaDNA embedding + ATAC) through the same input projection as the walk models, plus their product | What does the foundation-model representation of the two endpoints add? (4 vs 3). Also the **matched no-walk control** for row 6 |
+| 5 | **Full model without pair features** | Walk embeddings + distance only; no rE2G-like scalars in the head | What do the hand-crafted pair features add to the full model? (6 vs 5). Also: do walks alone beat ABC? (5 vs 2) |
+| 6 | **Full model** | Attention over each anchor's walks, with the readout taken at the anchor token, plus distance and the rE2G-like scalars | Does learned neighbourhood context from random walks add anything? (6 vs 4: identical except for the walks) |
 
-Rows 5, 4, 3a and 3b share the head, the optimizer, the epochs, the folds and the standardization. Rows 5 and 3b differ **only** in whether each end is embedded from its walks (attention over 8 × 65 tokens) or from its own node features alone. Row 3b's HyenaDNA comparison is "not a perfect ablation": it also adds endpoint ATAC through the embedding, and the ATAC is already among the scalars.
+Rows 3, 4, 5 and 6 share the head, the optimizer, the epochs, the folds and the standardization. Rows 6 and 4 differ **only** in whether each end is embedded from its walks (attention over 8 × 65 tokens) or from its own node features alone. Row 4's HyenaDNA comparison is "not a perfect ablation": it also adds endpoint ATAC through the embedding, and the ATAC is already among the scalars.
 
 ### How to run
 
 ```bash
 # one array task per seed (0-2); see sherlock/final.sbatch
-python -m helpers.train --model attention --distance --re2g-features --seed $seed --run-dir runs/final/full-s$seed              # row 5
-python -m helpers.train --model attention --distance                 --seed $seed --run-dir runs/final/full-no-pairfeat-s$seed  # row 4
-python -m helpers.train --model endpoints --distance --re2g-features --seed $seed --run-dir runs/final/re2g-hyenadna-s$seed     # row 3b
-python -m helpers.train --model pairwise  --distance --re2g-features --seed $seed --run-dir runs/final/re2g-s$seed              # row 3a
+python -m helpers.train --model attention --distance --re2g-features --seed $seed --run-dir runs/final/full-s$seed              # row 6
+python -m helpers.train --model attention --distance                 --seed $seed --run-dir runs/final/full-no-pairfeat-s$seed  # row 5
+python -m helpers.train --model endpoints --distance --re2g-features --seed $seed --run-dir runs/final/re2g-hyenadna-s$seed     # row 4
+python -m helpers.train --model pairwise  --distance --re2g-features --seed $seed --run-dir runs/final/re2g-s$seed              # row 3
 python -m helpers.evaluate runs/final/{full,full-no-pairfeat,re2g-hyenadna,re2g}-s$seed/predictions.parquet --output-dir runs/final/evaluation-s$seed
 ```
 
@@ -62,10 +62,10 @@ python -m helpers.evaluate runs/final/{full,full-no-pairfeat,re2g-hyenadna,re2g}
 | --- | --- |
 | `distance` | 1 |
 | `abc` | 2 |
-| `pairwise_distance_re2g` | 3a |
-| `endpoints_distance_re2g` | 3b |
-| `attention_distance` | 4 |
-| `attention_distance_re2g` | 5 |
+| `pairwise_distance_re2g` | 3 |
+| `endpoints_distance_re2g` | 4 |
+| `attention_distance` | 5 |
+| `attention_distance_re2g` | 6 |
 
 ## Results
 
@@ -79,14 +79,14 @@ Pooled AUPRC, mean over seeds 0–2, with the range across seeds in brackets. Fi
 | --- | --- | ---: | ---: | ---: |
 | 1 | Distance | 0.465 | 0.438 | 0.332 |
 | 2 | ABC | 0.550 | 0.491 | 0.480 |
-| 3a | rE2G-like | 0.627 [0.011] | 0.562 [0.010] | 0.560 |
-| 3b | rE2G-like + HyenaDNA | **0.644** [0.050] | **0.577** [0.045] | 0.588 |
-| 4 | Full model without pair features | 0.575 [0.036] | 0.515 [0.032] | 0.462 |
-| 5 | Full model | 0.643 [0.029] | 0.576 [0.025] | **0.596** |
+| 3 | rE2G-like | 0.627 [0.011] | 0.562 [0.010] | 0.560 |
+| 4 | rE2G-like + HyenaDNA | **0.644** [0.050] | **0.577** [0.045] | 0.588 |
+| 5 | Full model without pair features | 0.575 [0.036] | 0.515 [0.032] | 0.462 |
+| 6 | Full model | 0.643 [0.029] | 0.576 [0.025] | **0.596** |
 
 Covered AUPRC by seed:
 
-| Seed | 3a | 3b | 4 | 5 |
+| Seed | 3 | 4 | 5 | 6 |
 | --- | ---: | ---: | ---: | ---: |
 | 0 | 0.635 | 0.664 | 0.594 | 0.646 |
 | 1 | 0.624 | 0.656 | 0.573 | 0.656 |
@@ -98,10 +98,10 @@ Covered AUPRC by dataset, mean of seeds:
 | --- | ---: | ---: | ---: |
 | Distance | 0.525 | 0.409 | 0.236 |
 | ABC | 0.618 | 0.395 | **0.401** |
-| 3a | 0.670 | 0.488 | 0.276 |
-| 3b | **0.695** | 0.483 | 0.230 |
-| 4 | 0.619 | **0.523** | 0.078 |
-| 5 | 0.689 | 0.505 | 0.212 |
+| 3 | 0.670 | 0.488 | 0.276 |
+| 4 | **0.695** | 0.483 | 0.230 |
+| 5 | 0.619 | **0.523** | 0.078 |
+| 6 | 0.689 | 0.505 | 0.212 |
 
 All-pairs AUPRC by fold, mean of seeds:
 
@@ -109,19 +109,19 @@ All-pairs AUPRC by fold, mean of seeds:
 | --- | ---: | ---: | ---: | ---: | ---: |
 | Distance | **0.407** | 0.509 | 0.485 | 0.466 | 0.425 |
 | ABC | 0.242 | 0.551 | 0.526 | 0.602 | 0.516 |
-| 3a | 0.283 | 0.606 | 0.597 | 0.645 | 0.547 |
-| 3b | 0.377 | 0.642 | 0.598 | **0.661** | 0.530 |
-| 4 | 0.333 | 0.616 | 0.539 | 0.568 | 0.475 |
-| 5 | 0.344 | 0.641 | 0.589 | 0.649 | **0.563** |
+| 3 | 0.283 | 0.606 | 0.597 | 0.645 | 0.547 |
+| 4 | 0.377 | 0.642 | 0.598 | **0.661** | 0.530 |
+| 5 | 0.333 | 0.616 | 0.539 | 0.568 | 0.475 |
+| 6 | 0.344 | 0.641 | 0.589 | 0.649 | **0.563** |
 
 ### What each ablation shows
 
 - **ABC beats distance (2 vs 1): +0.085 covered.** It wins on Gasperini2019 and Schraivogel2020. It loses on Nasser2021 and badly on fold 0 (chr19, 0.242 vs 0.407).
-- **rE2G-like beats ABC (3a vs 2): +0.073 to +0.084 at every seed.** This is the most robust gain in the table.
-- **HyenaDNA/ATAC endpoints (3b vs 3a): +0.017 on average, not consistent.** Per seed: +0.029, +0.032, −0.010. Row 3b also has the largest seed range (0.050).
-- **Walks (5 vs 3b): no measurable gain.** Per seed: −0.018, +0.000, +0.014. The walk model wins 7 of 15 fold-and-seed combinations, with a mean difference of −0.005. Its only small edge is precision at 70% recall (0.596 vs 0.588).
-- **Pair features in the full model's head (5 vs 4): +0.052 to +0.082 at every seed.**
-- **Walks alone vs ABC (4 vs 2):** walks plus distance beat ABC at every seed (0.557–0.594 vs 0.550), but stay well below the rE2G-like row.
+- **rE2G-like beats ABC (3 vs 2): +0.073 to +0.084 at every seed.** This is the most robust gain in the table.
+- **HyenaDNA/ATAC endpoints (4 vs 3): +0.017 on average, not consistent.** Per seed: +0.029, +0.032, −0.010. Row 4 also has the largest seed range (0.050).
+- **Walks (6 vs 4): no measurable gain.** Per seed: −0.018, +0.000, +0.014. The walk model wins 7 of 15 fold-and-seed combinations, with a mean difference of −0.005. Its only small edge is precision at 70% recall (0.596 vs 0.588).
+- **Pair features in the full model's head (6 vs 5): +0.052 to +0.082 at every seed.**
+- **Walks alone vs ABC (5 vs 2):** walks plus distance beat ABC at every seed (0.557–0.594 vs 0.550), but stay well below the rE2G-like row.
 - **Where everything is weak.**
   - Fold 0 (chr19, 43 positives, mostly Nasser2021): no learned row reaches distance.
   - Schraivogel2020: ABC is best, and the walk model without pair features collapses (0.078).
@@ -130,7 +130,7 @@ All-pairs AUPRC by fold, mean of seeds:
 
 AUPRC within distance bins, mean of seeds. "Random" is each bin's positive rate.
 
-| Bin | Pairs | Positives | Random | Distance | ABC | 3a | 3b | 5 |
+| Bin | Pairs | Positives | Random | Distance | ABC | 3 | 4 | 6 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | < 10 kb | 156 | 103 | 0.660 | 0.799 | 0.813 | 0.846 | 0.849 | 0.849 |
 | 10–50 kb | 641 | 173 | 0.270 | 0.336 | 0.480 | 0.604 | 0.619 | 0.608 |
@@ -141,8 +141,8 @@ AUPRC within distance bins, mean of seeds. "Random" is each bin's positive rate.
 ![AUPRC by distance bin](figures/distance_bins.png)
 
 - **Under 50 kb** (276 of the 418 covered positives) the walks add nothing. Pooled AUPRC is dominated by these pairs.
-- **From 100 kb to 1 Mb** the full model leads: +15.6% over 3b and +29.6% over 3a, both relative.
-- **From 200 kb to 1 Mb:** +26% over 3b and +84% over 3a. These gains rest on few positives.
+- **From 100 kb to 1 Mb** the full model leads: +15.6% over row 4 and +29.6% over row 3, both relative.
+- **From 200 kb to 1 Mb:** +26% over row 4 and +84% over row 3. These gains rest on few positives.
 
 ### Leave-one-gene-out robustness (100 kb–1 Mb, covered pairs)
 
@@ -150,14 +150,14 @@ For each of the 1,699 genes in the bin, drop all of that gene's pairs and recomp
 
 | Gap | All genes (mean; per seed) | Smallest after one removal | Removals that close it |
 | --- | --- | --- | --- |
-| 5 − 3a | +0.068 (+0.071, +0.088, +0.046) | +0.054 (NDUFV3) | none, at any seed |
-| 5 − 3b (walks) | +0.040 (+0.041, +0.063, +0.018) | **+0.014 (MYC)** | none on the seed mean; at seed 2, MYC (−0.026) |
+| 6 − 3 | +0.068 (+0.071, +0.088, +0.046) | +0.054 (NDUFV3) | none, at any seed |
+| 6 − 4 (walks) | +0.040 (+0.041, +0.063, +0.018) | **+0.014 (MYC)** | none on the seed mean; at seed 2, MYC (−0.026) |
 
 The gain over the rE2G-like row is not one locus. The walk-specific gain survives any single removal on the seed mean, but MYC alone accounts for about two-thirds of it. The same test on the narrower 200 kb–1 Mb bin is starker: without MYC, the walk gap goes negative on the seed mean (−0.009).
 
 ![MYC case study](figures/myc_case_study.png)
 
-The MYC promoter is a Hi-C hub (49 Hi-C edges, top 1% of nodes). At 100 kb–1 Mb, ABC ranks MYC's four validated enhancers (+163 to +226 kb) in the top 0.2–1.0% of pairs, the full model (5) in the top 0.5–1.2% and 3b in the top 5–10%. Without MYC, ABC falls to 0.099 AUPRC in that bin while 3b and 5 stay at 0.266 and 0.280. The full model is therefore close to the better alternative in both regimes; with four positives at one locus this is an illustration, not an established effect.
+The MYC promoter is a Hi-C hub (49 Hi-C edges, top 1% of nodes). At 100 kb–1 Mb, ABC ranks MYC's four validated enhancers (+163 to +226 kb) in the top 0.2–1.0% of pairs, the full model (row 6) in the top 0.5–1.2% and row 4 in the top 6–10%. Without MYC, ABC falls to 0.099 AUPRC in that bin while rows 4 and 6 stay at 0.266 and 0.280. The full model is therefore close to the better alternative in both regimes; with four positives at one locus this is an illustration, not an established effect.
 
 ## Caveats
 

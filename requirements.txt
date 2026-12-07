@@ -3,6 +3,7 @@ numpy==1.26.4
 pandas==2.3.3
 scipy==1.15.3
 scikit-learn==1.7.2
+torch_geometric==2.8.0   # pure Python; no torch_scatter / torch_sparse / pyg-lib needed
 pyarrow==20.0.0
 matplotlib
 pysam

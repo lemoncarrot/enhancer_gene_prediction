@@ -1,9 +1,9 @@
 """Train one model with 5-fold chromosome-held-out cross-validation.
 
-    python -m helpers.train --model attention --distance --re2g-features --seed 0 --run-dir runs/final/full-s0   # row 5
-    python -m helpers.train --model attention --distance                 --seed 0 --run-dir runs/final/full-no-pairfeat-s0  # 4
-    python -m helpers.train --model endpoints --distance --re2g-features --seed 0 --run-dir runs/final/re2g-hyenadna-s0  # 3b
-    python -m helpers.train --model pairwise  --distance --re2g-features --seed 0 --run-dir runs/final/re2g-s0  # 3a
+    python -m helpers.train --model attention --distance --re2g-features --seed 0 --run-dir runs/final/full-s0   # row 6
+    python -m helpers.train --model attention --distance                 --seed 0 --run-dir runs/final/full-no-pairfeat-s0  # 5
+    python -m helpers.train --model endpoints --distance --re2g-features --seed 0 --run-dir runs/final/re2g-hyenadna-s0  # 4
+    python -m helpers.train --model pairwise  --distance --re2g-features --seed 0 --run-dir runs/final/re2g-s0  # 3
 
 Writes one checkpoint per fold and predictions.parquet (one out-of-fold logit per benchmark pair; pairs outside the
 graph get -1e9). Re-running with --resume reuses finished folds, e.g. after a preempted Slurm job.
@@ -17,35 +17,34 @@ import numpy as np
 import torch
 from torch.nn import functional as F
 
-from .model import GraphData, PairModel, chromosome_folds
+from .model import PairModel, chromosome_folds, load_dataset
 
 UNCOVERED_SCORE = -1e9   # pairs whose element or TSS is not a graph node rank last
 
 
 def fit_predict(data, cfg, train, test):
-    """Train on the `train` pairs and return the model and averaged test logits."""
+    """Train on the links data.edge_label_index[:, train] and return the model and averaged test logits."""
     torch.manual_seed(cfg["seed"])
-    model = PairModel(data, cfg["model"], cfg["d"], cfg["layers"], cfg["distance"]).to(data.X.device)
-    model.set_scalar_stats(data.distance[train], data.pair_features[train])        # training-fold statistics only
+    device = data.edge_label.device
+    model = PairModel(data, cfg["model"], cfg["d"], cfg["layers"], cfg["distance"]).to(device)
+    model.set_scalar_stats(data, train)                                             # training-fold statistics only
     opt = torch.optim.AdamW(model.parameters(), lr=cfg["lr"], weight_decay=cfg["wd"])
-    pos_weight = (1 - data.labels[train]).sum() / data.labels[train].sum()           # class-weighted BCE
-
-    def forward(r, i):
-        return model(data.walks[r], data.eidx[r], data.pe[i], data.pg[i], data.distance[i], data.pair_features[i])
+    labels = data.edge_label
+    pos_weight = (1 - labels[train]).sum() / labels[train].sum()                     # class-weighted BCE
 
     for epoch in range(cfg["epochs"]):
         model.train()
         r = epoch % len(data.walks)                                    # a different walk resample each epoch
-        for batch in torch.randperm(len(train), device=data.X.device).split(cfg["batch"]):
+        for batch in torch.randperm(len(train), device=device).split(cfg["batch"]):
             i = train[batch]
-            loss = F.binary_cross_entropy_with_logits(forward(r, i), data.labels[i], pos_weight=pos_weight)
+            loss = F.binary_cross_entropy_with_logits(model(data, i, r), labels[i], pos_weight=pos_weight)
             opt.zero_grad()
             loss.backward()
             opt.step()
         print(f"epoch {epoch + 1}/{cfg['epochs']} loss={loss.item():.4f}", flush=True)
     model.eval()
     with torch.no_grad():                                              # average over 4 walk resamples
-        pred = torch.stack([torch.cat([forward(r, i) for i in test.split(512)])
+        pred = torch.stack([torch.cat([model(data, i, r) for i in test.split(512)])
                             for r in range(min(4, len(data.walks)))]).mean(0).cpu().numpy()
     return model, pred
 
@@ -61,7 +60,7 @@ def run(args):
         raise ValueError(f"{args.run_dir} already holds a run; use --resume with the same settings or a new --run-dir")
     config_file.write_text(json.dumps(cfg, indent=2) + "\n")
 
-    data = GraphData.load(args.data_dir, re2g=args.re2g_features, device=args.device)
+    data = load_dataset(args.data_dir, re2g=args.re2g_features, device=args.device)
     fold_of = chromosome_folds(data.benchmark, args.folds)
     fold = data.pairs.chrom.map(fold_of).to_numpy()
     predictions = data.benchmark.copy()

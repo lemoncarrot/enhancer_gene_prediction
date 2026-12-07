@@ -1,6 +1,6 @@
 # old/
 
-Material from exploratory experiments that is not part of the final write-up (rows 1, 2, 3a, 3b, 4, 5 and the MYC
+Material from exploratory experiments that is not part of the final write-up (rows 1–6 and the MYC
 case study). Kept for reference; nothing in the main notebook or `helpers/` depends on it.
 
 - `main_original.ipynb`: the original course notebook (data preparation, graph, walks, Mamba/GNN encoders).

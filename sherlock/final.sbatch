@@ -1,5 +1,5 @@
 #!/bin/bash
-# Final comparison, one array task per seed: rows 5, 4, 3b, 3a, then evaluation with rows 1 (distance) and 2 (ABC).
+# Final comparison, one array task per seed: rows 6, 5, 4, 3, then evaluation with rows 1 (distance) and 2 (ABC).
 #SBATCH --job-name=e2g-final
 #SBATCH --partition=gpu,owners   # owners is preemptible: jobs requeue and resume finished folds
 #SBATCH --requeue
@@ -23,9 +23,9 @@ train() {   # train <name> <flags...>; resumes finished folds after a preemption
   python -u -m helpers.train "$@" --distance --seed "$seed" --threads "$SLURM_CPUS_PER_TASK" --run-dir "$dir" $resume
 }
 
-train full --model attention --re2g-features              # 5  full model
-train full-no-pairfeat --model attention                  # 4  full model without pair features
-train re2g-hyenadna --model endpoints --re2g-features     # 3b rE2G-like + HyenaDNA, no walks
-train re2g --model pairwise --re2g-features               # 3a rE2G-like
+train full --model attention --re2g-features              # 6  full model
+train full-no-pairfeat --model attention                  # 5  full model without pair features
+train re2g-hyenadna --model endpoints --re2g-features     # 4  rE2G-like + HyenaDNA, no walks
+train re2g --model pairwise --re2g-features               # 3  rE2G-like
 python -m helpers.evaluate $root/{full,full-no-pairfeat,re2g-hyenadna,re2g}-s$seed/predictions.parquet \
   --output-dir $root/evaluation-s$seed
