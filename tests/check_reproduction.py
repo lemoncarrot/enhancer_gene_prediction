@@ -6,7 +6,6 @@ import argparse
 import os
 import shutil
 from pathlib import Path
-from types import SimpleNamespace
 
 import numpy as np
 import pandas as pd
@@ -22,28 +21,16 @@ RUNS = {"full": ("attention", True, True), "full-no-pairfeat": ("attention", Tru
         "re2g-hyenadna": ("endpoints", True, True), "re2g": ("pairwise", True, True)}
 
 
-def old_pair_model():
-    """PairModel from the experiment code in old/code, which trained the final runs."""
-    import importlib.util
-    spec = importlib.util.spec_from_file_location("old_models", "old/code/models.py")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module.PairModel
-
-
 def check_models(seed=0):
-    """Final checkpoints (trained by the pre-PyG code), loaded into helpers.model, give the same logits as the old code
-    on the same hardware, and the logits saved after GPU training up to GPU/CPU rounding."""
-    OldPairModel = old_pair_model()
+    """Final checkpoints (trained by the pre-PyG code), loaded into helpers.model, give the logits saved after GPU
+    training up to GPU/CPU rounding."""
     for re2g in (True, False):
         data = load_dataset(DATA, re2g=re2g)
-        legacy = SimpleNamespace(X=data.x, CENTER=data.pos, ETYPE=data.edge_type, LOGOE=data.edge_log_oe,
-                                 walks=data.walks, pair_features=data.pair_features)   # old GraphData field names
         fold = data.pairs.chrom.map(chromosome_folds(data.benchmark)).to_numpy()
         for run, (kind, distance, uses_re2g) in RUNS.items():
             if uses_re2g != re2g:
                 continue
-            worst, worst_old = 0.0, 0.0
+            worst = 0.0
             for k in range(5):
                 saved = torch.load(f"runs/final/{run}-s{seed}/fold{k}.pt", weights_only=True, map_location="cpu")
                 model = PairModel(data, kind, 128, 2, distance)
@@ -51,20 +38,11 @@ def check_models(seed=0):
                 model.eval()
                 test = torch.as_tensor(np.flatnonzero(fold == k))
                 assert np.array_equal(data.pairs.row_id.to_numpy()[fold == k], saved["row_id"].numpy())
-                previous = OldPairModel(legacy, kind, 128, 2, distance, "none", True)
-                previous.load_state_dict(saved["state_dict"])
-                previous.eval()
-                pe, pg = data.anchor[data.edge_label_index[:, test]]
-                inputs = lambda r: (data.walks[r], data.walk_edges[r], pe, pg, data.pair_distance[test],
-                                    data.pair_features[test])
                 with torch.no_grad():
                     pred = torch.stack([model(data, test, r) for r in range(4)]).mean(0)
-                    pred_old = torch.stack([previous(*inputs(r)) for r in range(4)]).mean(0)
                 worst = max(worst, float((pred - saved["logits"]).abs().max()))
-                worst_old = max(worst_old, float((pred - pred_old).abs().max()))
-            print(f"model {run}: max |logit difference| vs old code (same CPU) = {worst_old:.1e}, "
-                  f"vs saved GPU logits = {worst:.1e}", flush=True)
-            assert worst_old < 1e-6 and worst < 1e-2
+            print(f"model {run}: max |logit difference| vs saved GPU logits = {worst:.1e}", flush=True)
+            assert worst < 1e-2
 
 
 def check_evaluation(seed=0):

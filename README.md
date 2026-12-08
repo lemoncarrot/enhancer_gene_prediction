@@ -25,7 +25,6 @@ the results table and every figure. [`EXPERIMENTS.md`](EXPERIMENTS.md) has the f
 | `figures/` | figures produced by the notebook |
 | `sherlock/` | Slurm scripts: environment, preprocessing, embeddings, final training, reproduction check |
 | `tests/` | unit tests and a reproduction check against the cached data and final runs |
-| `old/` | exploratory experiments not in the final write-up (Mamba and GNN encoders, ablations, earlier notebook) |
 
 ## Rows
 

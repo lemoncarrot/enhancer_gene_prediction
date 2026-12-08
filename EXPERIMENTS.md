@@ -1,6 +1,6 @@
 # Experiments
 
-These are the final experiments: one comparison of six scores on the K562 CRISPR benchmark. Each row adds one ingredient to the row before it, so each step works as an ablation of the next. Earlier exploratory experiments (Mamba vs GNN, walk length, pairwise controls, the first ATAC ablation) are in `old/` (code, scripts and result files) and in the Git history of this file (commit `d942726` and before).
+These are the final experiments: one comparison of six scores on the K562 CRISPR benchmark. Each row adds one ingredient to the row before it, so each step works as an ablation of the next. Earlier exploratory experiments (Mamba vs GNN, walk length, pairwise controls, the first ATAC ablation) are in the Git history: their code, scripts and result files up to commit `07d2c7b`, and earlier versions of this file at commit `d942726` and before.
 
 ## Setup shared by every row
 
