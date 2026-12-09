@@ -12,10 +12,11 @@ from matplotlib.lines import Line2D
 from sklearn.metrics import average_precision_score, precision_recall_curve
 
 SURFACE, INK, INK_2, MUTED, GRID, AXIS = "#fcfcfb", "#0b0b0b", "#52514e", "#898781", "#e1e0d9", "#c3c2b7"
-FULL, NO_WALKS = "#2a78d6", "#eb6834"
+FULL, NO_WALKS, GNN = "#2a78d6", "#eb6834", "#c2408f"
 # (column, label, color, line style): learned rows take categorical slots in fixed order; baselines are gray.
-MODELS = [("attention_distance_re2g", "6  Full model (walks + rE2G-like)", FULL, "-"),
-          ("attention_distance", "5  Full model, no pair features", "#eda100", "-"),
+MODELS = [("attention_distance_re2g", "7  Full model (walks + rE2G-like)", FULL, "-"),
+          ("attention_distance", "6  Full model, no pair features", "#eda100", "-"),
+          ("sage_distance_re2g", "5  GraphSAGE + rE2G-like (no walks)", GNN, "-"),
           ("endpoints_distance_re2g", "4  rE2G-like + HyenaDNA (no walks)", NO_WALKS, "-"),
           ("pairwise_distance_re2g", "3  rE2G-like", "#1baf7a", "-"),
           ("abc", "2  ABC", INK_2, (0, (4, 2))),
@@ -23,7 +24,7 @@ MODELS = [("attention_distance_re2g", "6  Full model (walks + rE2G-like)", FULL,
 COLOR = {column: color for column, _, color, _ in MODELS}
 BINS = [("< 10 kb", 0, 10e3), ("10–100 kb", 10e3, 100e3), ("100 kb–1 Mb", 100e3, 1e6)]
 BAR_MODELS = {"distance": "Distance", "abc": "ABC", "pairwise_distance_re2g": "3", "endpoints_distance_re2g": "4",
-              "attention_distance_re2g": "6 Full"}
+              "sage_distance_re2g": "5 GNN", "attention_distance_re2g": "7 Full"}
 LEARNED = ["pairwise_distance_re2g", "endpoints_distance_re2g", "attention_distance", "attention_distance_re2g", "sage_distance_re2g", "sage"]
 
 plt.rcParams.update({"font.family": "sans-serif", "font.sans-serif": ["DejaVu Sans"]})
@@ -96,7 +97,7 @@ def headline_pr(frames):
 
 def distance_bins(frames):
     """AUPRC within distance bins; bar = seed mean, whisker = seed range, dashed line = random ranking."""
-    fig, axes = plt.subplots(1, len(BINS), figsize=(9.5, 4.4), facecolor=SURFACE, sharey=True)
+    fig, axes = plt.subplots(1, len(BINS), figsize=(11, 4.4), facecolor=SURFACE, sharey=True)
     for ax, (name, lo, hi) in zip(axes, BINS):
         _style(ax)
         ax.spines["left"].set_color(AXIS)
@@ -126,13 +127,14 @@ def distance_bins(frames):
 def myc_case_study(frames, data_dir="data/processed", window=(127.60e6, 128.78e6), distance_bin=(100e3, 1e6)):
     """No titles; captions go in the write-up. Top: the MYC promoter's Hi-C edges (width = raw contact; black =
     validated enhancers at 100 kb-1 Mb), an ATAC track and the CRISPR-tested elements. Bottom: rank of MYC's
-    validated enhancers among all pairs at 100 kb-1 Mb for ABC, row 4 and the full model (row 6)."""
+    validated enhancers among all pairs at 100 kb-1 Mb for ABC, row 4, GraphSAGE (row 5) and the full model (row 7)."""
     data_dir = Path(data_dir)
     nodes = pd.read_parquet(data_dir / "nodes.parquet", columns=["chrom", "center", "log_atac"])
     contacts = pd.read_parquet(data_dir / "hic").set_index(["chrom", "bin1", "bin2"]).observed
     edges = pd.read_parquet(data_dir / "edges.parquet")
     center = nodes.center.to_numpy() / 1e6
-    columns = {"full": "attention_distance_re2g", "no_walks": "endpoints_distance_re2g", "abc": "abc"}
+    columns = {"full": "attention_distance_re2g", "gnn": "sage_distance_re2g", "no_walks": "endpoints_distance_re2g",
+               "abc": "abc"}
     frames = [f.set_index("row_id") for f in frames]
     myc = frames[0][frames[0].gene == "MYC"]
     promoter, tss = int(myc.gene_node.iloc[0]), myc.tss.iloc[0] / 1e6
@@ -205,18 +207,19 @@ def myc_case_study(frames, data_dir="data/processed", window=(127.60e6, 128.78e6
     ax = fig.add_subplot(grid[1])
     _style(ax)
     y = np.arange(len(targets))[::-1]
-    for yi, a, b in zip(y, top["no_walks"], top["full"]):
-        ax.plot([a, b], [yi, yi], color=AXIS, lw=2, zorder=1, solid_capstyle="round")
-    ax.scatter(top["abc"], y, marker="|", s=160, color=INK_2, lw=1.5, zorder=2, label="ABC")
+    for yi, *ranks in zip(y, top["no_walks"], top["gnn"], top["full"]):
+        ax.plot([min(ranks), max(ranks)], [yi, yi], color=AXIS, lw=2, zorder=1, solid_capstyle="round")
+    ax.scatter(top["abc"], y, marker="|", s=160, color=INK_2, lw=1.5, zorder=2, label="2  ABC")
     ax.scatter(top["no_walks"], y, s=70, color=NO_WALKS, edgecolor=SURFACE, lw=2, zorder=3, label="4  no walks")
-    ax.scatter(top["full"], y, s=70, color=FULL, edgecolor=SURFACE, lw=2, zorder=4, label="6  full model")
+    ax.scatter(top["gnn"], y, s=70, color=GNN, edgecolor=SURFACE, lw=2, zorder=4, label="5  GraphSAGE")
+    ax.scatter(top["full"], y, s=70, color=FULL, edgecolor=SURFACE, lw=2, zorder=5, label="7  full model")
     ax.set_xscale("log")
     ax.set_xlim(12, 0.15)
     ax.set_xticks([10, 5, 2, 1, 0.5, 0.2], ["10%", "5%", "2%", "1%", "0.5%", "0.2%"])
     ax.set_yticks(y, [f"+{d / 1e3:.0f} kb" for d in myc.loc[targets, "distanceToTSS"]])
     ax.set_ylim(-0.6, len(targets) + 0.5)
     ax.set_xlabel(f"Rank among {len(bins[0]):,} pairs at 100 kb–1 Mb (top %)", fontsize=9, color=INK_2)
-    ax.legend(loc="upper left", frameon=False, fontsize=8.5, labelcolor=INK_2, handletextpad=0.3, ncol=3,
+    ax.legend(loc="upper left", frameon=False, fontsize=8.5, labelcolor=INK_2, handletextpad=0.3, ncol=4,
               columnspacing=1.2)
 
     return fig

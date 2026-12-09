@@ -14,9 +14,9 @@ from .baselines import baseline_scores
 
 # Prediction column -> row name in the write-up.
 ROWS = {"distance": "1 Distance", "abc": "2 ABC", "pairwise_distance_re2g": "3 rE2G-like",
-        "endpoints_distance_re2g": "4 rE2G-like + HyenaDNA", "attention_distance": "5 Full model, no pair features",
-        "attention_distance_re2g": "6 Full model",
-        "sage_distance_re2g": "GNN: 4-layer GraphSAGE + distance + rE2G-like (no walks)", "sage": "GNN: 2-layer GraphSAGE, dot product only"}
+        "endpoints_distance_re2g": "4 rE2G-like + HyenaDNA", "sage_distance_re2g": "5 GraphSAGE + rE2G-like (no walks)",
+        "attention_distance": "6 Full model, no pair features", "attention_distance_re2g": "7 Full model",
+        "sage": "GNN: 2-layer GraphSAGE, dot product only"}
 
 
 def merge_predictions(paths, data_dir="data/processed"):

@@ -1,14 +1,14 @@
 """Data loading (one PyG `Data` object) and the models of the final comparison.
 
 The task is link prediction on the regulatory-element graph: each CRISPR-tested enhancer-gene pair is a candidate
-link (data.edge_label_index = [element node, promoter node], data.edge_label = regulated or not). Rows 3-6 all use the
+link (data.edge_label_index = [element node, promoter node], data.edge_label = regulated or not). Rows 3-7 all use the
 same link scorer (PairModel) and differ only in how each end of a pair is embedded:
     3  pairwise   no embedding, only the head scalars (distance + rE2G-like features)
     4  endpoints  each end's own node features (HyenaDNA + ATAC), no walks
-    5  attention  random-walk attention embedding, distance only
-    6  attention  random-walk attention embedding + distance + rE2G-like features   (full model)
-GNN baselines skip the walks and embed nodes by GraphSAGE message passing over the whole graph: "sage" with the
-head scalars uses PairModel (same head as the full model); "sage" without them is SAGELinkModel, a dot-product decoder.
+    5  sage       GraphSAGE message passing over the whole graph (4 layers), no walks + distance + rE2G-like features
+    6  attention  random-walk attention embedding, distance only
+    7  attention  random-walk attention embedding + distance + rE2G-like features   (full model)
+"sage" without the head scalars is SAGELinkModel, an unnumbered GNN baseline with a dot-product decoder.
 """
 import math
 from pathlib import Path

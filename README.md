@@ -13,7 +13,7 @@ the results table and every figure. [`EXPERIMENTS.md`](EXPERIMENTS.md) has the f
 
 | Path | Contents |
 | --- | --- |
-| `main.ipynb` | narrative, key code, results and figures (rows 1–6 and the MYC case study) |
+| `main.ipynb` | narrative, key code, results and figures (rows 1–7 and the MYC case study) |
 | `helpers/data_sources.py`, `download_data.py` | source URLs and raw downloads |
 | `helpers/preprocess.py` | candidate elements, ATAC, sequences, CRISPR mapping, Hi-C contacts, HyenaDNA embeddings |
 | `helpers/graph.py` | chain + Hi-C edges, the PyG `Data` graph (`to_undirected`, edge attributes), weighted node2vec walks on its CSR |
@@ -25,7 +25,6 @@ the results table and every figure. [`EXPERIMENTS.md`](EXPERIMENTS.md) has the f
 | `figures/` | figures produced by the notebook |
 | `sherlock/` | Slurm scripts: environment, preprocessing, embeddings, final training, reproduction check |
 | `tests/` | unit tests and a reproduction check against the cached data and final runs |
-| `old/` | exploratory experiments not in the final write-up (Mamba and GNN encoders, ablations, earlier notebook) |
 
 ## Rows
 
@@ -35,13 +34,13 @@ the results table and every figure. [`EXPERIMENTS.md`](EXPERIMENTS.md) has the f
 | 2 | ABC | baseline in `helpers/baselines.py` |
 | 3 | rE2G-like | `python -m helpers.train --model pairwise --distance --re2g-features` |
 | 4 | rE2G-like + HyenaDNA (no walks) | `python -m helpers.train --model endpoints --distance --re2g-features` |
-| 5 | Full model, no pair features | `python -m helpers.train --model attention --distance` |
-| 6 | Full model | `python -m helpers.train --model attention --distance --re2g-features` |
-| GNN | GraphSAGE (4 layers) + distance + rE2G-like, no walks | `python -m helpers.train --model sage --layers 4 --distance --re2g-features` |
-| GNN | GraphSAGE (2 layers), dot product only | `python -m helpers.train --model sage` |
+| 5 | GraphSAGE (4 layers) + distance + rE2G-like, no walks | `python -m helpers.train --model sage --layers 4 --distance --re2g-features` |
+| 6 | Full model, no pair features | `python -m helpers.train --model attention --distance` |
+| 7 | Full model | `python -m helpers.train --model attention --distance --re2g-features` |
+| — | GNN baseline: GraphSAGE (2 layers), dot product only | `python -m helpers.train --model sage` |
 
-Each training command also takes `--seed` and `--run-dir`; `sherlock/final.sbatch` runs all six for seeds 0–2 and
-evaluates them with `python -m helpers.evaluate` (`sherlock/sage.sbatch` adds only the GNN baselines to existing runs).
+Each training command also takes `--seed` and `--run-dir`; `sherlock/final.sbatch` runs rows 3–7 and the dot-product GNN for seeds 0–2 and
+evaluates them with `python -m helpers.evaluate` (`sherlock/sage.sbatch` adds only the two GraphSAGE runs to existing runs).
 
 ## Reproducing
 
@@ -52,7 +51,7 @@ python -m helpers.preprocess tables          # nodes, ATAC, sequences, CRISPR pa
 python -m helpers.preprocess hic             # Hi-C contacts streamed from ENCODE
 python -m helpers.preprocess graph           # edges + walk cache
 python -m helpers.preprocess embed           # HyenaDNA embeddings, GPU          (sherlock/embed.sbatch)
-sbatch sherlock/final.sbatch                 # rows 3-6, seeds 0-2, + evaluation
+sbatch sherlock/final.sbatch                 # rows 3-7, seeds 0-2, + evaluation
 jupyter execute --inplace main.ipynb         # notebook (nbclient)
 python -m unittest discover -s tests -t .    # unit tests (CPU, ~30 s)
 ```

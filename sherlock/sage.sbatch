@@ -1,6 +1,6 @@
 #!/bin/bash
 # GNN baselines (GraphSAGE, no walks): 4 layers with the full model's head + features, and 2 layers with a dot product
-# only. One array task per seed, then re-evaluation with the existing final runs (rows 3-6 are only read).
+# only. One array task per seed, then re-evaluation with the existing final runs (rows 3, 4, 6, 7 are only read).
 #SBATCH --job-name=e2g-sage
 #SBATCH --partition=gpu,owners   # owners is preemptible: jobs requeue and resume finished folds
 #SBATCH --requeue

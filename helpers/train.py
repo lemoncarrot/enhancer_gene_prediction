@@ -1,10 +1,10 @@
 """Train one model with 5-fold chromosome-held-out cross-validation.
 
-    python -m helpers.train --model attention --distance --re2g-features --seed 0 --run-dir runs/final/full-s0   # row 6
-    python -m helpers.train --model attention --distance                 --seed 0 --run-dir runs/final/full-no-pairfeat-s0  # 5
+    python -m helpers.train --model attention --distance --re2g-features --seed 0 --run-dir runs/final/full-s0   # row 7
+    python -m helpers.train --model attention --distance                 --seed 0 --run-dir runs/final/full-no-pairfeat-s0  # 6
     python -m helpers.train --model endpoints --distance --re2g-features --seed 0 --run-dir runs/final/re2g-hyenadna-s0  # 4
     python -m helpers.train --model pairwise  --distance --re2g-features --seed 0 --run-dir runs/final/re2g-s0  # 3
-    python -m helpers.train --model sage --layers 4 --distance --re2g-features --seed 0 --run-dir runs/final/sage-re2g-s0  # GNN
+    python -m helpers.train --model sage --layers 4 --distance --re2g-features --seed 0 --run-dir runs/final/sage-re2g-s0  # row 5
     python -m helpers.train --model sage                                 --seed 0 --run-dir runs/final/sage-s0  # dot product
 
 Writes one checkpoint per fold and predictions.parquet (one out-of-fold logit per benchmark pair; pairs outside the
