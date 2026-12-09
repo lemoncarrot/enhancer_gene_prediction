@@ -1,6 +1,6 @@
 # Experiments
 
-These are the final experiments: one comparison of six scores on the K562 CRISPR benchmark. Each row adds one ingredient to the row before it, so each step works as an ablation of the next. Earlier exploratory experiments (Mamba vs GNN, walk length, pairwise controls, the first ATAC ablation) are in `old/` (code, scripts and result files) and in the Git history of this file (commit `d942726` and before).
+These are the final experiments: one comparison of six scores on the K562 CRISPR benchmark, plus GraphSAGE baselines on the original graph (last section before the caveats). Each row adds one ingredient to the row before it, so each step works as an ablation of the next. Earlier exploratory experiments (Mamba vs GNN, walk length, pairwise controls, the first ATAC ablation) are in `old/` (code, scripts and result files) and in the Git history of this file (commit `d942726` and before).
 
 ## Setup shared by every row
 
@@ -158,6 +158,43 @@ The gain over the rE2G-like row is not one locus. The walk-specific gain survive
 ![MYC case study](figures/myc_case_study.png)
 
 The MYC promoter is a Hi-C hub (49 Hi-C edges, top 1% of nodes). At 100 kb–1 Mb, ABC ranks MYC's four validated enhancers (+163 to +226 kb) in the top 0.2–1.0% of pairs, the full model (row 6) in the top 0.5–1.2% and row 4 in the top 6–10%. Without MYC, ABC falls to 0.099 AUPRC in that bin while rows 4 and 6 stay at 0.266 and 0.280. The full model is therefore close to the better alternative in both regimes; with four positives at one locus this is an illustration, not an established effect.
+
+## GNN baselines: GraphSAGE on the original graph (no walks)
+
+These are two standard GNNs on the original graph, outside the row hierarchy (`--model sage`, `sherlock/sage.sbatch`). Both use the same class-weighted BCE, folds, optimizer, batch size and 30 epochs as rows 3–6. Message passing runs over the whole graph (transductive), with chain and Hi-C edges treated alike, but it uses no labels, and no edge crosses chromosomes.
+
+- **GraphSAGE + distance + rE2G-like** (`--model sage --layers 4 --distance --re2g-features`, `SAGEEncoder`).
+  - Encoder: LayerNorm on the 129 node features, then **4 GraphSAGE layers** (4-hop neighbourhood, mean aggregation, width 128, ReLU between layers), then LayerNorm.
+  - Head: the **same head and features as row 6**, `[z_e, z_g, z_e * z_g, log distance, 8 rE2G-like scalars] → MLP`.
+  - This differs from row 6 only in message passing versus walks + attention, which makes it the matched GNN comparison.
+- **GraphSAGE, dot product only** (`--model sage`, `SAGELinkModel`).
+  - Encoder: LayerNorm, then 2 GraphSAGE layers.
+  - Decoder: logit = ⟨z_e, z_g⟩, with no distance and no rE2G-like features.
+
+| | Covered AUPRC | All-pairs AUPRC | Precision at 70% recall (covered) |
+| --- | --- | --- | --- |
+| 6 Full model (walks) | 0.643 [0.029] (0.646, 0.656, 0.627) | 0.576 [0.025] | 0.596 |
+| 4 rE2G-like + HyenaDNA (no walks) | 0.644 [0.050] (0.664, 0.656, 0.613) | 0.577 [0.045] | 0.588 |
+| GraphSAGE (4 layers) + distance + rE2G-like | 0.640 [0.024] (0.650, 0.644, 0.626) | 0.573 [0.022] | 0.593 |
+| GraphSAGE (2 layers), dot product only | 0.181 [0.020] (0.193, 0.177, 0.173) | 0.166 [0.018] | 0.103 |
+| 1 Distance | 0.465 | 0.438 | 0.332 |
+
+Covered AUPRC by fold (seed mean):
+
+| | Fold 0 (chr19) | 1 | 2 | 3 | 4 |
+| --- | --- | --- | --- | --- | --- |
+| GraphSAGE + features | 0.348 | 0.655 | 0.635 | 0.645 | 0.526 |
+| 6 Full model | 0.344 | 0.641 | 0.589 | 0.649 | 0.563 |
+
+Covered AUPRC by dataset: GraphSAGE + features scores Gasperini2019 0.688, Nasser2021 0.485 and Schraivogel2020 0.251 (row 6: 0.689, 0.505, 0.212).
+
+**What this shows.**
+- With the same head and features, message passing matches the walk encoder. GraphSAGE − row 6 = +0.004, −0.011 and −0.001 at the three seeds.
+- It also matches the no-walk control: GraphSAGE − row 4 = −0.014, −0.012 and +0.012.
+- It adds a little over the features alone: GraphSAGE − row 3 = +0.016, +0.020 and +0.003.
+- So neither form of graph context, walks or 4-hop message passing, adds measurably over the endpoints' own features plus the hand-crafted pair features.
+- Without features, the dot-product GNN reaches only about 3.5× the 5.1% base rate, far below distance alone. Its scores barely track distance (Spearman ρ = 0.13 with −|distance| on fold 0), because a symmetric dot product of node embeddings has no direct way to represent how far apart the two ends are. This matches the earlier exploratory GNN without distance (about 0.25, `old/RESULTS.md`).
+- Fold 0 (chr19, 2.0% positives) is the hardest fold for every model.
 
 ## Caveats
 

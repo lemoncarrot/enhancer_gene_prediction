@@ -12,7 +12,7 @@ import torch
 from helpers import graph, preprocess
 from helpers.baselines import baseline_scores
 from helpers.evaluate import evaluate, merge_predictions
-from helpers.model import RE2G_FEATURES, PairModel, chromosome_folds, load_dataset
+from helpers.model import RE2G_FEATURES, PairModel, SAGELinkModel, chromosome_folds, load_dataset
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -59,7 +59,9 @@ class PipelineTests(unittest.TestCase):
         runs = {"full": ["--model", "attention", "--distance", "--re2g-features"],
                 "no-pairfeat": ["--model", "attention", "--distance"],
                 "endpoints": ["--model", "endpoints", "--distance", "--re2g-features"],
-                "pairwise": ["--model", "pairwise", "--distance", "--re2g-features"]}
+                "pairwise": ["--model", "pairwise", "--distance", "--re2g-features"],
+                "sage-re2g": ["--model", "sage", "--distance", "--re2g-features"],
+                "sage": ["--model", "sage"]}
         for name, flags in runs.items():
             self.train(name, *flags)
         before = (self.root / "full" / "fold0.pt").read_bytes()
@@ -69,8 +71,27 @@ class PipelineTests(unittest.TestCase):
         merged = merge_predictions([self.root / n / "predictions.parquet" for n in runs], self.data)
         results, folds = evaluate(merged)
         self.assertEqual(set(results.model), {"distance", "abc", "attention_distance_re2g", "attention_distance",
-                                              "endpoints_distance_re2g", "pairwise_distance_re2g"})
+                                              "endpoints_distance_re2g", "pairwise_distance_re2g", "sage_distance_re2g", "sage"})
         self.assertTrue(np.isfinite(results.AUPRC).all() and np.isfinite(folds.AUPRC).all())
+
+    def test_sage_with_head_uses_message_passing_embeddings(self):
+        data = load_dataset(self.data, re2g=True)
+        model = PairModel(data, "sage", d=4, n_layers=2).eval()
+        index = torch.arange(len(data.edge_label))
+        with torch.no_grad():
+            z = model.enc(data)
+            e, g = data.edge_label_index
+            expected = model.mlp(torch.cat([z[e], z[g], z[e] * z[g],
+                                            (model.scalars(data, index) - model.scalar_mean) / model.scalar_std], -1))
+            torch.testing.assert_close(model(data, index), expected.squeeze(-1))
+
+    def test_sage_dot_product_decoder(self):
+        data = load_dataset(self.data)
+        model = SAGELinkModel(data, d=4, n_layers=2).eval()
+        with torch.no_grad():
+            z = model.encode(data)
+            e, g = data.edge_label_index
+            torch.testing.assert_close(model(data, torch.arange(len(e))), (z[e] * z[g]).sum(-1))
 
     def test_head_scalars_standardized_on_training_fold(self):
         self.train("pairwise", "--model", "pairwise", "--distance", "--re2g-features")

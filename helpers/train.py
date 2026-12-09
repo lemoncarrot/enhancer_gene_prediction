@@ -4,6 +4,8 @@
     python -m helpers.train --model attention --distance                 --seed 0 --run-dir runs/final/full-no-pairfeat-s0  # 5
     python -m helpers.train --model endpoints --distance --re2g-features --seed 0 --run-dir runs/final/re2g-hyenadna-s0  # 4
     python -m helpers.train --model pairwise  --distance --re2g-features --seed 0 --run-dir runs/final/re2g-s0  # 3
+    python -m helpers.train --model sage --layers 4 --distance --re2g-features --seed 0 --run-dir runs/final/sage-re2g-s0  # GNN
+    python -m helpers.train --model sage                                 --seed 0 --run-dir runs/final/sage-s0  # dot product
 
 Writes one checkpoint per fold and predictions.parquet (one out-of-fold logit per benchmark pair; pairs outside the
 graph get -1e9). Re-running with --resume reuses finished folds, e.g. after a preempted Slurm job.
@@ -17,7 +19,7 @@ import numpy as np
 import torch
 from torch.nn import functional as F
 
-from .model import PairModel, chromosome_folds, load_dataset
+from .model import PairModel, SAGELinkModel, chromosome_folds, load_dataset
 
 UNCOVERED_SCORE = -1e9   # pairs whose element or TSS is not a graph node rank last
 
@@ -26,7 +28,10 @@ def fit_predict(data, cfg, train, test):
     """Train on the links data.edge_label_index[:, train] and return the model and averaged test logits."""
     torch.manual_seed(cfg["seed"])
     device = data.edge_label.device
-    model = PairModel(data, cfg["model"], cfg["d"], cfg["layers"], cfg["distance"]).to(device)
+    if cfg["model"] == "sage" and not (cfg["distance"] or cfg["re2g"]):    # pure dot-product decoder
+        model = SAGELinkModel(data, cfg["d"], cfg["layers"]).to(device)
+    else:
+        model = PairModel(data, cfg["model"], cfg["d"], cfg["layers"], cfg["distance"]).to(device)
     model.set_scalar_stats(data, train)                                             # training-fold statistics only
     opt = torch.optim.AdamW(model.parameters(), lr=cfg["lr"], weight_decay=cfg["wd"])
     labels = data.edge_label
@@ -87,7 +92,7 @@ def run(args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--model", choices=["attention", "endpoints", "pairwise"], required=True)
+    parser.add_argument("--model", choices=["attention", "endpoints", "pairwise", "sage"], required=True)
     parser.add_argument("--distance", action="store_true", help="Give the head log distance")
     parser.add_argument("--re2g-features", action="store_true", help="Give the head the 8 rE2G-like pair features")
     parser.add_argument("--run-dir", type=Path, required=True)

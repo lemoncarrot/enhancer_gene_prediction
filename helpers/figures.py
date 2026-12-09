@@ -24,7 +24,7 @@ COLOR = {column: color for column, _, color, _ in MODELS}
 BINS = [("< 10 kb", 0, 10e3), ("10–100 kb", 10e3, 100e3), ("100 kb–1 Mb", 100e3, 1e6)]
 BAR_MODELS = {"distance": "Distance", "abc": "ABC", "pairwise_distance_re2g": "3", "endpoints_distance_re2g": "4",
               "attention_distance_re2g": "6 Full"}
-LEARNED = ["pairwise_distance_re2g", "endpoints_distance_re2g", "attention_distance", "attention_distance_re2g"]
+LEARNED = ["pairwise_distance_re2g", "endpoints_distance_re2g", "attention_distance", "attention_distance_re2g", "sage_distance_re2g", "sage"]
 
 plt.rcParams.update({"font.family": "sans-serif", "font.sans-serif": ["DejaVu Sans"]})
 
@@ -33,7 +33,7 @@ def save_final_predictions(merged_by_seed, path="results/final_predictions.csv.g
     """Store the per-pair scores of every seed in one small file, so the figures do not need runs/."""
     base = merged_by_seed[0].drop(columns=[c for c in LEARNED if c in merged_by_seed[0]])
     for seed, merged in enumerate(merged_by_seed):
-        for column in LEARNED:
+        for column in [c for c in LEARNED if c in merged]:
             base[f"{column}_s{seed}"] = merged[column].to_numpy()
     base.drop(columns=["sequence"], errors="ignore").to_csv(path, index=False)
 
@@ -43,7 +43,7 @@ def load_final_predictions(path="results/final_predictions.csv.gz", covered_only
     if covered_only:
         table = table[(table.elem_node >= 0) & (table.gene_node >= 0)]
     seeds = sorted({int(c.rsplit("_s", 1)[1]) for c in table.columns if c.startswith(LEARNED[0] + "_s")})
-    return [table.assign(**{c: table[f"{c}_s{s}"] for c in LEARNED}) for s in seeds]
+    return [table.assign(**{c: table[f"{c}_s{s}"] for c in LEARNED if f"{c}_s{s}" in table}) for s in seeds]
 
 
 def _style(ax):

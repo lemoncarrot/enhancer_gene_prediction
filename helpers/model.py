@@ -7,6 +7,8 @@ same link scorer (PairModel) and differ only in how each end of a pair is embedd
     4  endpoints  each end's own node features (HyenaDNA + ATAC), no walks
     5  attention  random-walk attention embedding, distance only
     6  attention  random-walk attention embedding + distance + rE2G-like features   (full model)
+GNN baselines skip the walks and embed nodes by GraphSAGE message passing over the whole graph: "sage" with the
+head scalars uses PairModel (same head as the full model); "sage" without them is SAGELinkModel, a dot-product decoder.
 """
 import math
 from pathlib import Path
@@ -15,6 +17,7 @@ import numpy as np
 import pandas as pd
 import torch
 from torch import nn
+from torch_geometric.nn import GraphSAGE
 from torch_geometric.nn.aggr import MeanAggregation
 from torch_geometric.nn.encoding import PositionalEncoding
 
@@ -184,6 +187,19 @@ class WalkEncoder(nn.Module):
         return self.aggr(self.out(h[:, 0]), walk_of, dim_size=n_anchors)     # anchor token, averaged over walks
 
 
+class SAGEEncoder(nn.Module):
+    """GNN baseline encoder: GraphSAGE message passing over the whole element graph (chain + Hi-C edges, node features
+    only), with the same input and output LayerNorms as the other encoders. Embeds every node at once."""
+    def __init__(self, in_channels, d=128, n_layers=2):
+        super().__init__()
+        self.node = nn.LayerNorm(in_channels)
+        self.gnn = GraphSAGE(in_channels, d, n_layers, aggr="mean")      # n_layers SAGEConv layers, ReLU between
+        self.out = nn.LayerNorm(d)
+
+    def forward(self, data):
+        return self.out(self.gnn(self.node(data.x), data.edge_index))   # [num_nodes, d]
+
+
 class EndpointEncoder(nn.Module):
     """No-walk control: the same input projection and output norm applied to the anchor node's own features."""
     def __init__(self, in_channels, d=128):
@@ -200,19 +216,21 @@ class EndpointEncoder(nn.Module):
 class PairModel(nn.Module):
     """Score enhancer-gene links from [z_e, z_g, z_e * z_g, standardized scalars] with a small MLP.
 
-    kind: "attention" (walk encoder), "endpoints" (node's own features) or "pairwise" (no embeddings, scalars only).
+    kind: "attention" (walk encoder), "endpoints" (node's own features), "sage" (GraphSAGE message passing, no walks)
+    or "pairwise" (no embeddings, scalars only).
     Scalars are log distance (if `distance`) followed by the pair features; they are standardized with the training
     fold's mean and standard deviation (set_scalar_stats). `data` (load_dataset) only sets the input sizes."""
     def __init__(self, data, kind, d=128, n_layers=2, distance=True):
         super().__init__()
-        self.use_distance = distance
+        self.use_distance, self.kind = distance, kind
         scalars = int(distance) + data.pair_features.shape[1]
         if kind == "pairwise":
             self.enc, width = None, 0
         else:
             in_channels = data.x.shape[1]
-            self.enc = (EndpointEncoder(in_channels, d) if kind == "endpoints"
-                        else WalkEncoder(in_channels, data.walks.shape[-1], d, n_layers))
+            self.enc = {"endpoints": lambda: EndpointEncoder(in_channels, d),
+                        "sage": lambda: SAGEEncoder(in_channels, d, n_layers),
+                        "attention": lambda: WalkEncoder(in_channels, data.walks.shape[-1], d, n_layers)}[kind]()
             width = 3 * d
         self.mlp = nn.Sequential(nn.Linear(width + scalars, d), nn.GELU(), nn.Dropout(0.1), nn.Linear(d, 1))
         self.register_buffer("scalar_mean", torch.zeros(scalars))
@@ -233,7 +251,11 @@ class PairModel(nn.Module):
     def forward(self, data, index, resample=0):
         """Logits for the links data.edge_label_index[:, index], embedding each end from walk resample `resample`."""
         features = []
-        if self.enc is not None:
+        if self.kind == "sage":                                 # message passing embeds every node at once
+            z = self.enc(data)
+            ze, zg = z[data.edge_label_index[0, index]], z[data.edge_label_index[1, index]]
+            features += [ze, zg, ze * zg]
+        elif self.enc is not None:
             ends = data.edge_label_index[:, index]
             anchors, inv = torch.unique(data.anchor[ends.reshape(-1)], return_inverse=True)  # encode each anchor once
             z = self.enc(data, data.walks[resample, anchors], data.walk_edges[resample, anchors])
@@ -243,3 +265,27 @@ class PairModel(nn.Module):
         if scalars is not None:
             features.append((scalars - self.scalar_mean) / self.scalar_std)
         return self.mlp(torch.cat(features, -1)).squeeze(-1)
+
+
+# ---------------------------------------------------------------- GNN baseline: GraphSAGE + dot product, no walks
+
+class SAGELinkModel(nn.Module):
+    """GraphSAGE over the full element graph (chain + Hi-C edges, node features only), then a dot-product decoder:
+    logit(e, g) = <z_e, z_g>. Message passing uses no labels, so test-chromosome nodes can be embedded transductively;
+    edges never cross chromosomes."""
+    def __init__(self, data, d=128, n_layers=2):
+        super().__init__()
+        self.norm = nn.LayerNorm(data.x.shape[1])                       # ATAC and HyenaDNA have different scales
+        self.gnn = GraphSAGE(data.x.shape[1], d, n_layers, aggr="mean")  # mean-aggregation SAGEConv layers, ReLU
+
+    def encode(self, data):
+        return self.gnn(self.norm(data.x), data.edge_index)             # [num_nodes, d]
+
+    def decode(self, z, edge_label_index):
+        return (z[edge_label_index[0]] * z[edge_label_index[1]]).sum(-1)
+
+    def forward(self, data, index, resample=0):                         # `resample` unused: no walks
+        return self.decode(self.encode(data), data.edge_label_index[:, index])
+
+    def set_scalar_stats(self, data, index):                            # no scalar inputs
+        pass

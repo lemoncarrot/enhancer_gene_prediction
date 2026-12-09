@@ -18,7 +18,7 @@ the results table and every figure. [`EXPERIMENTS.md`](EXPERIMENTS.md) has the f
 | `helpers/preprocess.py` | candidate elements, ATAC, sequences, CRISPR mapping, Hi-C contacts, HyenaDNA embeddings |
 | `helpers/graph.py` | chain + Hi-C edges, the PyG `Data` graph (`to_undirected`, edge attributes), weighted node2vec walks on its CSR |
 | `helpers/baselines.py` | distance and ABC (denominator as one PyG `MessagePassing` step over the Hi-C bin graph) |
-| `helpers/model.py` | PyG dataset (graph + walks + `edge_label_index` pairs), rE2G-like features, walk encoder (self-attention, PyG `PositionalEncoding` and `MeanAggregation`), endpoint encoder, link scorer |
+| `helpers/model.py` | PyG dataset (graph + walks + `edge_label_index` pairs), rE2G-like features, walk encoder (self-attention, PyG `PositionalEncoding` and `MeanAggregation`), endpoint encoder, link scorer, GraphSAGE GNN baselines (with the full model's head, or dot product only) |
 | `helpers/train.py`, `evaluate.py` | chromosome-held-out training and evaluation |
 | `helpers/figures.py` | precision–recall, distance bins, MYC case study |
 | `results/` | final metrics per seed and per-pair predictions (`final_predictions.csv.gz`) used by the figures |
@@ -37,9 +37,11 @@ the results table and every figure. [`EXPERIMENTS.md`](EXPERIMENTS.md) has the f
 | 4 | rE2G-like + HyenaDNA (no walks) | `python -m helpers.train --model endpoints --distance --re2g-features` |
 | 5 | Full model, no pair features | `python -m helpers.train --model attention --distance` |
 | 6 | Full model | `python -m helpers.train --model attention --distance --re2g-features` |
+| GNN | GraphSAGE (4 layers) + distance + rE2G-like, no walks | `python -m helpers.train --model sage --layers 4 --distance --re2g-features` |
+| GNN | GraphSAGE (2 layers), dot product only | `python -m helpers.train --model sage` |
 
-Each training command also takes `--seed` and `--run-dir`; `sherlock/final.sbatch` runs all four for seeds 0–2 and
-evaluates them with `python -m helpers.evaluate`.
+Each training command also takes `--seed` and `--run-dir`; `sherlock/final.sbatch` runs all six for seeds 0–2 and
+evaluates them with `python -m helpers.evaluate` (`sherlock/sage.sbatch` adds only the GNN baselines to existing runs).
 
 ## Reproducing
 
